@@ -16,9 +16,11 @@ All notable changes to this project are documented here. The format follows
   looks for the exact package version of the running kernel (from pacman, or
   from the kernel release when pacman is missing) in `jupiter-3.9`,
   `jupiter-3.10` and `jupiter-main`. If there is no exact match it tries the
-  other tarballs one by one, up to three downloads per run
-  (`HDMI21_MAX_DOWNLOADS`), instead of giving up on the first. Reported in
-  issue #8. Patches 0001 to 0003 apply cleanly to that tree; a full build and
+  other tarballs round-robin across the branches, up to three downloads per
+  run (`HDMI21_MAX_DOWNLOADS`), instead of giving up on the first. A tarball
+  that turns out not to hold the kernel is deleted again, the free space is
+  checked before each download, and a 404 counts as a miss rather than
+  stopping the build. Reported in issue #8. Patches 0001 to 0003 apply cleanly to that tree; a full build and
   boot on a 3.9.7 device has not been verified yet.
 
 ## [1.1.0] - 2026-11-07
