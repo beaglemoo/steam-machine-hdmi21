@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Deprecated
+
+- Native HDMI 2.1 is in Valve's Preview and Main kernels from 7.2.10-valve1
+  (currently 7.2.15-valve1). This package is not needed there and cannot build,
+  so uninstall it before switching channels. SteamOS 3.9.7 Stable runs
+  `7.2.15-valve1-nofrl` with the native series reverted, so it still needs this
+  package. The repository will be archived once native support reaches Stable.
+
 ## [1.1.1] - 2026-12-10
 
 ### Fixed

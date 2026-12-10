@@ -1,5 +1,26 @@
 # steam-machine-hdmi21
 
+> **Notice: native HDMI 2.1 is coming to SteamOS, but it is not in Stable
+> yet.** Valve's kernels from 7.2.10-valve1 (Preview and Main channels, currently
+> 7.2.15-valve1) have native HDMI 2.1: FRL is on by default, VRR works over FRL,
+> FRL survives a TV wake or input switch, and ALLM is sent while VRR is active.
+>
+> SteamOS 3.9.7 Stable does **not**. Its kernel, `7.2.15-valve1-nofrl`, ships
+> with Valve's HDMI 2.1 series reverted, so FRL is off again and this package is
+> still needed there (fixed for 3.9.7 in v1.1.1).
+>
+> On a Preview or Main kernel with native support this package cannot build,
+> because its patches no longer apply. Before switching to those channels,
+> uninstall and reboot:
+>
+> ```
+> bash <(curl -fsSL https://raw.githubusercontent.com/beaglemoo/steam-machine-hdmi21/main/get.sh) uninstall
+> ```
+>
+> Already switched? Run the same uninstall. Nothing breaks in the meantime: FRL
+> works natively, and the self-heal rebuild fails harmlessly at each boot. The
+> repository will be archived once native support reaches Stable.
+
 HDMI 2.1 FRL with working VRR on the Valve Steam Machine, on SteamOS kernel 7.2
 (`linux-neptune-72`) or later.
 
@@ -143,8 +164,8 @@ HPO:   OTG Inst     Link   Pixel Format   Depth   ODM Segments   Lanes   Borrow 
 bash ~/steam-machine-hdmi21/setup.sh status --json [--dir DIR]
 ```
 
-prints one JSON object (schema 1) on stdout and nothing else, for tools such as
-a Decky plugin. It changes nothing, exits 0 whenever it prints the object, and
+prints one JSON object (schema 1) on stdout and nothing else, for other tools
+to read. It changes nothing, exits 0 whenever it prints the object, and
 puts problems it noticed into `warnings`. It reads the install and state
 directories from `hdmi-frl-grub.service`, so it gives the same answer run as
 root or as `deck`; some fields need root (the VRR range, the link dump, pixel format, bit depth and colorimetry) or the journal. `--json`
