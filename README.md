@@ -61,7 +61,10 @@ other scripts yourself after `setup.sh install`; it has already run them.
 
 - A Steam Machine on SteamOS 3.9 with kernel `linux-neptune-72` or later. The
   installer refuses older kernels, and asks for `HDMI21_ALLOW_UNTESTED_KERNEL=1`
-  on a major version above 7.
+  on a major version above 7. SteamOS 3.9.7 (`7.2.15-valve1-nofrl`) is
+  reported to need this package again, because Valve reverted its HDMI 2.1
+  series in that build. The build finds its source and the patches apply, but
+  a full build on a device is not verified yet.
 - A sudo password for the `deck` user. Set one in Konsole with `passwd` if you
   never have; the installer stops and tells you if none is set.
 - SSH enabled beforehand as a recovery path: `sudo systemctl enable --now sshd`.
@@ -249,6 +252,9 @@ sudo sh ~/steam-machine-hdmi21/hdmi-mode.sh tmds && sudo reboot
 
 At 3840x2160 144 Hz, 10-bit 4:4:4, HDR, VRR 40-144 Hz. Reports for other TVs and
 monitors are welcome as GitHub issues.
+
+SteamOS 3.9.7 (7.2.15-valve1nofrl-1) is not in the table: the patches apply to
+its source and the build finds it, but it is untested on a device.
 
 ## Credits
 
