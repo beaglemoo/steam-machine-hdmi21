@@ -28,11 +28,24 @@ CHECK_KERNEL=0
 JOBS=${JOBS:-$(nproc)}
 
 MIRROR_BASE=https://steamdeck-packages.steamos.cloud/archlinux-mirror/sources
-MIRROR_REPOS="jupiter-main jupiter-3.9"
+# Each SteamOS branch publishes its own source tarballs and a stable kernel is
+# only ever published in the branch it shipped from: 3.9.7 runs
+# 7.2.15.valve1nofrl-1, which exists only in jupiter-3.9, while jupiter-3.10 and
+# jupiter-main carry the newer 7.2.15.valve1-2. The stable branches come first so
+# that a fallback search reaches them before main. The order does not affect an
+# exact-version match, which is looked up in every repo.
+MIRROR_REPOS="jupiter-3.9 jupiter-3.10 jupiter-main"
+# Upper bound on tarballs (about 3.5 GB each) downloaded in one run while
+# searching for the one that contains the running kernel's commit.
+MAX_DOWNLOADS=${HDMI21_MAX_DOWNLOADS:-3}
 
 # Log to stderr: several helpers return values on stdout via $(...).
 log() { printf '[build %s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die() { printf '[build %s] ERROR: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
+
+case "$MAX_DOWNLOADS" in
+	''|*[!0-9]*) die "HDMI21_MAX_DOWNLOADS must be a non-negative integer, got '$MAX_DOWNLOADS'" ;;
+esac
 
 usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
@@ -210,30 +223,153 @@ fi
 # that inside a subshell with pipefail off.
 list_head() { ( set +o pipefail; tar -tzf "$1" | sed -n '1,400p;400q' ); }
 
-remote_newest() {
-	local repo url name
-	for repo in $MIRROR_REPOS; do
-		url="$MIRROR_BASE/$repo/"
-		name=$(curl -fsSL --max-time 60 "$url" \
-			| grep -o "$KPKG-[0-9][^\"<]*\.src\.tar\.gz" \
-			| grep -v -- "-devel-" | sort -u | sort -V | tail -1) || true
-		if [ -n "$name" ]; then printf '%s%s\n' "$url" "$name"; return 0; fi
-	done
-	return 1
+# BEGIN mirror-select (tests/build-mirror.sh extracts this block)
+# Package version implied by the running kernel release
+# (7.2.15-valve1-nofrl-1-neptune-72-g... is 7.2.15.valve1nofrl-1): <base>.<middle
+# fields joined>-<pkgrel>. Prints nothing when the release does not fit.
+kernel_pkgver() {
+	local rel f n i mid=""
+	rel=${KREL%%-neptune-*}
+	IFS=- read -ra f <<< "$rel"
+	n=${#f[@]}
+	if [ "$n" -ge 3 ] && [ -z "${f[n-1]//[0-9]/}" ]; then
+		for ((i = 1; i < n - 1; i++)); do mid+=${f[i]}; done
+		printf '%s\n' "${f[0]}.$mid-${f[n-1]}"
+	fi
 }
 
-download_newest() {
-	local url name dest
-	url=$(remote_newest) || die "no $KPKG source tarball found on the mirror"
-	name=${url##*/}
-	dest="$CACHE_DIR/$name"
-	if [ -s "$dest" ]; then log "tarball       $dest (cached)"; printf '%s\n' "$dest"; return 0; fi
-	log "downloading   $url"
-	curl -fL --retry 3 --continue-at - -o "$dest.part" "$url" || die "download failed: $url"
-	mv -f "$dest.part" "$dest"
-	log "downloaded    $dest ($(stat -c %s "$dest") bytes)"
-	printf '%s\n' "$dest"
+# Package versions that could match the running kernel, best first: the one
+# derived from the kernel release, then the installed package when it differs
+# (pacman -Q names the installed package, which is not necessarily the booted
+# kernel, for instance before the first reboot after an update).
+wanted_pkgvers() {
+	local k p=""
+	k=$(kernel_pkgver)
+	if command -v pacman >/dev/null 2>&1; then
+		p=$(pacman -Q "$KPKG" 2>/dev/null | awk '{print $2}') || true
+	fi
+	[ -n "$k" ] && printf '%s\n' "$k"
+	if [ -n "$p" ] && [ "$p" != "$k" ]; then printf '%s\n' "$p"; fi
+	return 0
 }
+
+# Tarball names linked from one mirror listing: whole links that end exactly in
+# .src.tar.gz, so a .sig next to an archive never yields the archive's name.
+listing_names() {
+	grep -o 'href="[^"]*"' | sed 's/^href="//; s/"$//; s|.*/||' \
+		| grep -E "^$KPKG-[0-9].*\.src\.tar\.gz\$" \
+		| grep -v -- "-devel-" | sort -u | sort -V -r || true
+}
+
+# Candidate tarball URLs, one per line, best first: the exact packages for the
+# running kernel (wanted_pkgvers order, from whichever repo has each), then
+# every other non-devel tarball taken round-robin across the repos in
+# MIRROR_REPOS order (newest distinct one of each repo, then the second newest
+# of each, and so on). Version order across repos is not used: sort -V cannot
+# rank 7.2.15.valve1-2 against 7.2.15.valve1nofrl-1. A name that appears in
+# several repos is listed once, under the first repo that has it.
+mirror_candidates() {
+	local repo url raw ver name i progress seen=$'\n'
+	local -a urls=() lists=() want=()
+	for repo in $MIRROR_REPOS; do
+		url="$MIRROR_BASE/$repo/"
+		raw=$(curl -fsSL --max-time 60 "$url") || { log "mirror listing $url unavailable, skipping"; continue; }
+		urls+=("$url")
+		lists+=("$(printf '%s\n' "$raw" | listing_names)"$'\n')
+	done
+	while IFS= read -r ver; do
+		[ -n "$ver" ] && want+=("$KPKG-$ver.src.tar.gz")
+	done < <(wanted_pkgvers)
+	for name in ${want[@]+"${want[@]}"}; do
+		for i in "${!urls[@]}"; do
+			case "${lists[i]}" in *$'\n'"$name"$'\n'*|"$name"$'\n'*) ;; *) continue ;; esac
+			case "$seen" in *$'\n'"$name"$'\n'*) break ;; esac
+			seen+="$name"$'\n'
+			printf '%s%s\n' "${urls[i]}" "$name"
+			break
+		done
+	done
+	progress=1
+	while [ "$progress" = 1 ]; do
+		progress=0
+		for i in "${!urls[@]}"; do
+			while [ -n "${lists[i]}" ]; do
+				name=${lists[i]%%$'\n'*}
+				lists[i]=${lists[i]#*$'\n'}
+				[ -n "$name" ] || continue
+				case "$seen" in *$'\n'"$name"$'\n'*) continue ;; esac
+				seen+="$name"$'\n'
+				printf '%s%s\n' "${urls[i]}" "$name"
+				progress=1
+				break
+			done
+		done
+	done
+}
+
+# Tarballs already handed to try_tarball in this run (one path per line).
+TRIED=$'\n'
+was_tried() { case "$TRIED" in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
+
+# Free space in KiB on the filesystem holding $1.
+free_kib() { df -Pk "$1" | awk 'NR==2 {print $4}'; }
+
+# Download candidates until one holds the running kernel's commit. A tarball
+# that was downloaded by this run and turns out not to hold it is deleted along
+# with its extracted repo; files that were already in the cache are never
+# touched. A download that fails on the remote side (404 and the like) is a
+# miss and counts toward MAX_DOWNLOADS like any other attempt; a local write
+# failure or a network error is fatal.
+download_and_try() {
+	local url name dest tries=0 rc len need have cands
+	mapfile -t cands < <(mirror_candidates)
+	[ "${#cands[@]}" -gt 0 ] || die "no $KPKG source tarball found on the mirror"
+	for url in "${cands[@]}"; do
+		name=${url##*/}
+		dest="$CACHE_DIR/$name"
+		if [ -s "$dest" ]; then
+			if was_tried "$dest"; then log "tarball       $name is cached and was already tried"; continue; fi
+			try_tarball "$dest" && return 0
+			continue
+		fi
+		if [ "$tries" -ge "$MAX_DOWNLOADS" ]; then
+			die "tried $tries source tarballs, none holds commit $KHASH (${WHY:-no usable tarball}); pass --src-tarball or raise HDMI21_MAX_DOWNLOADS"
+		fi
+		len=$(curl -fsIL --max-time 30 "$url" 2>/dev/null \
+			| tr -d '\r' | awk 'tolower($1) == "content-length:" {v = $2} END {print v}') || true
+		# The tarball plus its extracted repository, plus some headroom.
+		case "$len" in
+			''|*[!0-9]*) need=$((8 * 1024 * 1024)) ;;
+			*) need=$((len / 512 + 1024 * 1024)) ;;
+		esac
+		have=$(free_kib "$CACHE_DIR")
+		case "$have" in ''|*[!0-9]*) die "cannot read the free space of $CACHE_DIR" ;; esac
+		if [ "$have" -lt "$need" ]; then
+			die "not enough space in $CACHE_DIR for $name: $((have / 1024)) MiB free, about $((need / 1024)) MiB needed (free space or use --cache-dir)"
+		fi
+		tries=$((tries + 1))
+		log "downloading   $url"
+		rc=0
+		curl -fL --retry 3 --continue-at - -o "$dest.part" "$url" || rc=$?
+		case "$rc" in
+			0) ;;
+			22)
+				rm -f "$dest.part"
+				WHY="$name could not be downloaded (remote error)"
+				log "              $WHY, trying the next source"
+				continue ;;
+			*) rm -f "$dest.part"; die "download failed (curl exit $rc): $url" ;;
+		esac
+		mv -f "$dest.part" "$dest"
+		log "downloaded    $dest ($(stat -c %s "$dest") bytes)"
+		try_tarball "$dest" && return 0
+		log "              removing $name and its extracted repository"
+		rm -f "$dest"
+		rm -rf "$CACHE_DIR/extract/${name%.src.tar.gz}"
+	done
+	die "${WHY:-no $KPKG source tarball contains commit $KHASH}"
+}
+# END mirror-select
 
 # Extract only the bare git repository out of a source tarball. Returns its path.
 extract_repo() {
@@ -289,6 +425,7 @@ resolve_tag() {
 BARE=""; TAG=""; WHY=""
 try_tarball() {
 	local tarball=$1 bare rc=0
+	TRIED+="$tarball"$'\n'
 	[ -s "$tarball" ] || return 1
 	bare=$(extract_repo "$tarball") || return 1
 	resolve_tag "$bare" || rc=$?
@@ -305,15 +442,26 @@ if [ -n "$SRC_TARBALL" ]; then
 	[ -s "$SRC_TARBALL" ] || die "--src-tarball $SRC_TARBALL does not exist"
 	try_tarball "$SRC_TARBALL" || die "${WHY:-$SRC_TARBALL is unusable for $KHASH}"
 else
-	mapfile -t cached_list < <(printf '%s\n' "$CACHE_DIR"/"$KPKG"-[0-9]*.src.tar.gz \
-		| grep -v -- '-devel-' | sort -V -r)
-	for cached in "${cached_list[@]}"; do
-		try_tarball "$cached" && break
-	done
+	# The exact packages for the running kernel first, then whatever else is cached.
+	while IFS= read -r ver; do
+		[ -n "$ver" ] || continue
+		try_tarball "$CACHE_DIR/$KPKG-$ver.src.tar.gz" && break
+	done < <(wanted_pkgvers)
 	if [ -z "$BARE" ]; then
-		tb=$(download_newest)
-		try_tarball "$tb" || die "${WHY:-$tb is unusable for $KHASH}"
+		cached_list=()
+		for cached in "$CACHE_DIR"/"$KPKG"-[0-9]*.src.tar.gz; do
+			[ -e "$cached" ] || continue
+			case "${cached##*/}" in *-devel-*) continue ;; esac
+			was_tried "$cached" || cached_list+=("$cached")
+		done
+		if [ "${#cached_list[@]}" -gt 0 ]; then
+			mapfile -t cached_list < <(printf '%s\n' "${cached_list[@]}" | sort -V -r)
+			for cached in "${cached_list[@]}"; do
+				try_tarball "$cached" && break
+			done
+		fi
 	fi
+	[ -n "$BARE" ] || download_and_try
 fi
 
 log "source repo   $BARE"

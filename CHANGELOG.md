@@ -3,6 +3,26 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.1] - 2026-12-10
+
+### Fixed
+
+- The build now finds the kernel source for SteamOS 3.9.7, which runs
+  `7.2.15-valve1-nofrl`. Valve reverted its HDMI 2.1 series in that build, so
+  this package is needed again, but its source tarball is published only in the
+  `jupiter-3.9` mirror branch. The build used to take the newest tarball of the
+  first mirror branch that had any (always `jupiter-main`, which holds a
+  different 7.2.15 build) and stopped with "does not contain commit". It now
+  looks for the exact package version of the running kernel (from pacman, or
+  from the kernel release when pacman is missing) in `jupiter-3.9`,
+  `jupiter-3.10` and `jupiter-main`. If there is no exact match it tries the
+  other tarballs round-robin across the branches, up to three downloads per
+  run (`HDMI21_MAX_DOWNLOADS`), instead of giving up on the first. A tarball
+  that turns out not to hold the kernel is deleted again, the free space is
+  checked before each download, and a 404 counts as a miss rather than
+  stopping the build. Reported in issue #8. Patches 0001 to 0003 apply cleanly to that tree; a full build and
+  boot on a 3.9.7 device has not been verified yet.
+
 ## [1.1.0] - 2026-11-07
 
 ### Added
