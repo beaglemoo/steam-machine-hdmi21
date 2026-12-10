@@ -28,7 +28,16 @@ CHECK_KERNEL=0
 JOBS=${JOBS:-$(nproc)}
 
 MIRROR_BASE=https://steamdeck-packages.steamos.cloud/archlinux-mirror/sources
-MIRROR_REPOS="jupiter-main jupiter-3.9"
+# Each SteamOS branch publishes its own source tarballs and a stable kernel is
+# only ever published in the branch it shipped from: 3.9.7 runs
+# 7.2.15.valve1nofrl-1, which exists only in jupiter-3.9, while jupiter-3.10 and
+# jupiter-main carry the newer 7.2.15.valve1-2. The stable branches come first so
+# that a fallback search reaches them before main. The order does not affect an
+# exact-version match, which is looked up in every repo.
+MIRROR_REPOS="jupiter-3.9 jupiter-3.10 jupiter-main"
+# Upper bound on tarballs (about 3.5 GB each) downloaded in one run while
+# searching for the one that contains the running kernel's commit.
+MAX_DOWNLOADS=${HDMI21_MAX_DOWNLOADS:-3}
 
 # Log to stderr: several helpers return values on stdout via $(...).
 log() { printf '[build %s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
@@ -210,29 +219,75 @@ fi
 # that inside a subshell with pipefail off.
 list_head() { ( set +o pipefail; tar -tzf "$1" | sed -n '1,400p;400q' ); }
 
-remote_newest() {
-	local repo url name
-	for repo in $MIRROR_REPOS; do
-		url="$MIRROR_BASE/$repo/"
-		name=$(curl -fsSL --max-time 60 "$url" \
-			| grep -o "$KPKG-[0-9][^\"<]*\.src\.tar\.gz" \
-			| grep -v -- "-devel-" | sort -u | sort -V | tail -1) || true
-		if [ -n "$name" ]; then printf '%s%s\n' "$url" "$name"; return 0; fi
-	done
-	return 1
+# BEGIN mirror-select (tests/build-mirror.sh extracts this block)
+# The package version of the running kernel, as pacman prints it
+# (7.2.15.valve1nofrl-1). Without pacman it is rebuilt from the kernel release
+# (7.2.15-valve1-nofrl-1-neptune-72-g...): <base>.<middle fields joined>-<pkgrel>.
+# Prints nothing when neither works.
+wanted_pkgver() {
+	local v="" rel f n i mid=""
+	if command -v pacman >/dev/null 2>&1; then
+		v=$(pacman -Q "$KPKG" 2>/dev/null | awk '{print $2}') || true
+	fi
+	if [ -z "$v" ]; then
+		rel=${KREL%%-neptune-*}
+		IFS=- read -ra f <<< "$rel"
+		n=${#f[@]}
+		if [ "$n" -ge 3 ] && [ -z "${f[n-1]//[0-9]/}" ]; then
+			for ((i = 1; i < n - 1; i++)); do mid+=${f[i]}; done
+			v="${f[0]}.$mid-${f[n-1]}"
+		fi
+	fi
+	printf '%s\n' "$v"
 }
 
-download_newest() {
-	local url name dest
-	url=$(remote_newest) || die "no $KPKG source tarball found on the mirror"
-	name=${url##*/}
-	dest="$CACHE_DIR/$name"
-	if [ -s "$dest" ]; then log "tarball       $dest (cached)"; printf '%s\n' "$dest"; return 0; fi
-	log "downloading   $url"
-	curl -fL --retry 3 --continue-at - -o "$dest.part" "$url" || die "download failed: $url"
-	mv -f "$dest.part" "$dest"
-	log "downloaded    $dest ($(stat -c %s "$dest") bytes)"
-	printf '%s\n' "$dest"
+# Candidate tarball URLs, one per line, best first: the exact package for the
+# running kernel (from whichever repo has it), then every other non-devel
+# tarball, repo by repo in MIRROR_REPOS order and newest first within a repo.
+# Version order across repos is not used: sort -V cannot rank 7.2.15.valve1-2
+# against 7.2.15.valve1nofrl-1. A name that appears in several repos is listed once.
+mirror_candidates() {
+	local want exact_name repo url raw name exact="" others="" seen=" "
+	want=$(wanted_pkgver)
+	exact_name=""
+	[ -n "$want" ] && exact_name="$KPKG-$want.src.tar.gz"
+	for repo in $MIRROR_REPOS; do
+		url="$MIRROR_BASE/$repo/"
+		raw=$(curl -fsSL --max-time 60 "$url") || { log "mirror listing $url unavailable, skipping"; continue; }
+		while IFS= read -r name; do
+			[ -n "$name" ] || continue
+			case "$seen" in *" $name "*) continue ;; esac
+			seen+="$name "
+			if [ "$name" = "$exact_name" ]; then exact="$url$name"$'\n'
+			else others+="$url$name"$'\n'; fi
+		done < <(printf '%s\n' "$raw" | grep -o "$KPKG-[0-9][^\"<]*\.src\.tar\.gz" \
+			| grep -v -- "-devel-" | sort -u | sort -V -r || true)
+	done
+	printf '%s%s' "$exact" "$others"
+}
+# END mirror-select
+
+# Download candidates until one holds the running kernel's commit. Cached
+# tarballs were already tried by the cache loop, so they are not fetched again.
+download_and_try() {
+	local url name dest tries=0 cands
+	mapfile -t cands < <(mirror_candidates)
+	[ "${#cands[@]}" -gt 0 ] || die "no $KPKG source tarball found on the mirror"
+	for url in "${cands[@]}"; do
+		name=${url##*/}
+		dest="$CACHE_DIR/$name"
+		if [ -s "$dest" ]; then log "tarball       $name is cached and was already tried"; continue; fi
+		if [ "$tries" -ge "$MAX_DOWNLOADS" ]; then
+			die "tried $tries source tarballs, none holds commit $KHASH (${WHY:-no usable tarball}); pass --src-tarball or raise HDMI21_MAX_DOWNLOADS"
+		fi
+		tries=$((tries + 1))
+		log "downloading   $url"
+		curl -fL --retry 3 --continue-at - -o "$dest.part" "$url" || die "download failed: $url"
+		mv -f "$dest.part" "$dest"
+		log "downloaded    $dest ($(stat -c %s "$dest") bytes)"
+		try_tarball "$dest" && return 0
+	done
+	die "${WHY:-no $KPKG source tarball contains commit $KHASH}"
 }
 
 # Extract only the bare git repository out of a source tarball. Returns its path.
@@ -305,15 +360,19 @@ if [ -n "$SRC_TARBALL" ]; then
 	[ -s "$SRC_TARBALL" ] || die "--src-tarball $SRC_TARBALL does not exist"
 	try_tarball "$SRC_TARBALL" || die "${WHY:-$SRC_TARBALL is unusable for $KHASH}"
 else
-	mapfile -t cached_list < <(printf '%s\n' "$CACHE_DIR"/"$KPKG"-[0-9]*.src.tar.gz \
-		| grep -v -- '-devel-' | sort -V -r)
-	for cached in "${cached_list[@]}"; do
-		try_tarball "$cached" && break
-	done
-	if [ -z "$BARE" ]; then
-		tb=$(download_newest)
-		try_tarball "$tb" || die "${WHY:-$tb is unusable for $KHASH}"
+	# The exact package for the running kernel first, then whatever else is cached.
+	want=$(wanted_pkgver)
+	if [ -n "$want" ]; then
+		try_tarball "$CACHE_DIR/$KPKG-$want.src.tar.gz" || true
 	fi
+	if [ -z "$BARE" ]; then
+		mapfile -t cached_list < <(printf '%s\n' "$CACHE_DIR"/"$KPKG"-[0-9]*.src.tar.gz \
+			| grep -v -- '-devel-' | sort -V -r)
+		for cached in "${cached_list[@]}"; do
+			try_tarball "$cached" && break
+		done
+	fi
+	[ -n "$BARE" ] || download_and_try
 fi
 
 log "source repo   $BARE"
