@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Runs `setup.sh install` and `setup.sh status` end to end against a fake
+# checkout on a native HDMI 2.1 kernel: the real setup.sh, lib/native.sh,
+# hdmi-mode.sh, hdmi-allm.sh and selfheal/hdmi-frl-selfheal.sh sit next to stub
+# build.sh, install.sh, uninstall.sh and setup-selfheal.sh that only record that
+# they ran. sudo, systemctl, passwd, uname, update-grub and systemd-run are PATH
+# shims (the sudo shim resets the environment like the real one), the stock
+# module is a few fake bytes under a temporary modules root and the install
+# location is under a temporary directory. No root and no SteamOS needed.
+#
+#   bash tests/setup-native.sh
+set -euo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+ROOT=$HERE/..
+T=$(cd -- "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$T"' EXIT
+
+N73=7.3.5-valve1-1-neptune-73-gb34e3e1d99a9
+
+SRC=$T/src
+HOMES=$T/home
+H=$HOMES/deck
+M=$T/modroot
+G=$T/grubd
+UNIT=$T/unit
+mkdir -p "$SRC/lib" "$SRC/selfheal" "$SRC/patches" "$T/bin" "$H" "$G" "$M" "$T/empty"
+cp "$ROOT/setup.sh" "$ROOT/VERSION" "$ROOT/hdmi-mode.sh" "$ROOT/hdmi-allm.sh" "$SRC/"
+cp "$ROOT/lib/native.sh" "$SRC/lib/"
+cp "$ROOT/selfheal/hdmi-frl-selfheal.sh" "$ROOT/selfheal/hdmi-frl-resume.sh" "$SRC/selfheal/"
+# shellcheck disable=SC1090,SC1091
+. "$ROOT/lib/native.sh"
+MARKERS=$HDMI21_NATIVE_MARKERS
+
+for s in build install uninstall; do
+	printf '#!/bin/sh\necho "%s.sh $*" >> "%s/calls"\nexit 0\n' "$s" "$T" > "$SRC/$s.sh"
+done
+# the unit installer: record which checkout it ran from, so a stand-down that
+# went to the wrong directory shows
+cat > "$SRC/setup-selfheal.sh" <<STUB
+#!/bin/sh
+echo "setup-selfheal.sh from \$(cd "\$(dirname "\$0")" && pwd -P)" >> "$T/calls"
+STUB
+chmod +x "$SRC"/*.sh
+echo 'p' > "$SRC/patches/0001-x.patch"
+
+cat > "$T/bin/uname" <<STUB
+#!/bin/sh
+case "\$1" in -r) cat "$T/release" ;; *) exec /usr/bin/uname "\$@" ;; esac
+STUB
+# sudo: record, then run the command with a clean environment as the real one does
+cat > "$T/bin/sudo" <<STUB
+#!/bin/sh
+echo "sudo \$*" >> "$T/calls"
+if [ "\$1" = -n ]; then shift; fi
+if [ "\$1" = -v ]; then exit 0; fi
+exec env -i PATH="\$PATH" "\$@"
+STUB
+cat > "$T/bin/passwd" <<STUB
+#!/bin/sh
+echo "tester \$(cat "$T/pwstate") 2026-01-01 0 99999 7 -1"
+STUB
+for c in systemctl journalctl; do printf '#!/bin/sh\nexit 1\n' > "$T/bin/$c"; done
+for c in update-grub systemd-run; do
+	printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$c" "$T" > "$T/bin/$c"
+done
+chmod +x "$T/bin/"*
+printf 'ID=steamos\n' > "$T/os-release"
+: > "$T/cmdline"
+
+fail=0
+pass=0
+ok() { pass=$((pass + 1)); printf 'ok      %s\n' "$1"; }
+bad() { fail=$((fail + 1)); printf 'FAILED  %s\n' "$1"; }
+expect() { # name, want, got
+	if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$2', got '$3')"; fi
+}
+expect_in() { # name, needle, haystack
+	case "$3" in *"$2"*) ok "$1" ;; *) bad "$1 (no '$2' in: $3)" ;; esac
+}
+expect_not_in() { # name, needle, haystack
+	case "$3" in *"$2"*) bad "$1 ('$2' is in: $3)" ;; *) ok "$1" ;; esac
+}
+called() { grep -c "^$1" "$T/calls" 2>/dev/null || true; }
+exists() { if [ -e "$1" ]; then echo yes; else echo no; fi; }
+
+# a fake stock module for a release; $2 is how many markers it carries
+mkmod() {
+	local d=$M/$1/kernel/drivers/gpu/drm/amd/amdgpu n=$2 i=0 m
+	mkdir -p "$d"
+	{
+		printf 'junk\0'
+		while IFS= read -r m; do
+			[ "$i" -lt "$n" ] || break
+			printf '%s\0' "$m"
+			i=$((i + 1))
+		done <<< "$MARKERS"
+	} > "$d/amdgpu.ko"
+}
+
+# a clean world: no install, no unit, no stamp, the FRL marker and drop-in set
+reset() {
+	rm -rf "$HOMES" "$M" "$G" "$UNIT" "$T/calls" "$T/log"
+	mkdir -p "$H" "$M" "$G"
+	: > "$T/calls"
+	echo "$1" > "$T/release"
+	echo P > "$T/pwstate"
+	touch "$H/.hdmi-frl-enabled"
+	printf '# managed\n' > "$G/hdmi-frl.cfg"
+}
+# an install that was made into $1 (a unit pointing at it, the installer's marker)
+mkinstall() {
+	mkdir -p "$1/out"
+	cp -R "$SRC/." "$1/"
+	echo 1.1.1 > "$1/.installed-by-setup"
+	printf '[Service]\nEnvironment=HDMI_FRL_REPO=%s\nEnvironment=STATE_DIR=%s\n' "$1" "$H" > "$UNIT"
+}
+
+# run_setup args... : runs the fake checkout's setup.sh, sets OUT and RC.
+# VAR=value words in SETUP_ENV are added to the environment.
+run_setup() {
+	RC=0
+	# shellcheck disable=SC2086 # SETUP_ENV is a few VAR=value words
+	OUT=$(env PATH="$T/bin:$PATH" HOME="$H" USER=tester HDMI21_LOG="$T/log" \
+		HDMI21_TEST_UNIT_PATH="$UNIT" HDMI21_TEST_OS_RELEASE="$T/os-release" HDMI21_TEST_HOME_ROOT="$HOMES" \
+		HDMI21_TEST_MODROOT="$M" HDMI_FRL_TEST_GRUBD="$G" HDMI_FRL_TEST_CMDLINE="$T/cmdline" \
+		HDMI_FRL_TEST_MODPARAM="$T/empty" ${SETUP_ENV:-} \
+		bash "$SRC/setup.sh" "$@" 2>&1 < /dev/null) || RC=$?
+}
+
+# --- the self-heal run by the stand-down sees the same override -----------------
+# sudo resets the environment, so an HDMI21_NATIVE=1 given to setup.sh has to be
+# passed on by name or the self-heal decides "not native" and starts a rebuild.
+reset "$N73"
+mkinstall "$H/steam-machine-hdmi21"
+SETUP_ENV=HDMI21_NATIVE=1 run_setup install --yes
+expect "override, existing install: exits 5" 5 "$RC"
+expect_in "override: setup says it stands down" "native HDMI 2.1" "$OUT"
+expect_in "override: the self-heal agrees it is native" "hdmi-frl: native HDMI 2.1 in $N73" "$OUT"
+expect_not_in "override: the self-heal does not rebuild" "rebuilding the patched amdgpu module" "$OUT"
+expect "override: no systemd-run" 0 "$(called systemd-run)"
+expect "override: no build.sh" 0 "$(called build.sh)"
+expect "override: no stamp written for a one-off override" no "$(exists "$H/steam-machine-hdmi21/out/amdgpu-$N73.native")"
+expect "override: the marker is kept" yes "$(exists "$H/.hdmi-frl-enabled")"
+expect "override: the grub drop-in is kept" yes "$(exists "$G/hdmi-frl.cfg")"
+
+# the same through the stock module under a test modules root
+reset "$N73"; mkmod "$N73" 4
+mkinstall "$H/steam-machine-hdmi21"
+SETUP_ENV='' run_setup install --yes
+expect "module, existing install: exits 5" 5 "$RC"
+expect_in "module: the self-heal agrees it is native" "hdmi-frl: native HDMI 2.1 in $N73" "$OUT"
+expect "module: no systemd-run" 0 "$(called systemd-run)"
+expect "module: the self-heal stamped the kernel" module "$(sed -n 1p "$H/steam-machine-hdmi21/out/amdgpu-$N73.native" 2>/dev/null || true)"
+
+printf '\n%s passed, %s failed\n' "$pass" "$fail"
+[ "$fail" = 0 ]

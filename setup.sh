@@ -42,7 +42,10 @@ DIR_ARG=${HDMI21_DIR:-}
 LOG=${HDMI21_LOG:-$HOME/steam-machine-hdmi21-setup.log}
 VERSION=$(cat "$SELF_DIR/VERSION" 2>/dev/null || echo unknown)
 
-UNIT_PATH=/etc/systemd/system/hdmi-frl-grub.service
+# The three HDMI21_TEST_ names below are test-only; nothing sets them on a Deck.
+UNIT_PATH=${HDMI21_TEST_UNIT_PATH:-/etc/systemd/system/hdmi-frl-grub.service}
+OS_RELEASE=${HDMI21_TEST_OS_RELEASE:-/etc/os-release}
+HOME_ROOT=${HDMI21_TEST_HOME_ROOT:-/home}
 CACHE_DIR=$HOME/.cache/steam-machine-hdmi21
 MARKER_FILE=.installed-by-setup
 SB_VAR=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
@@ -231,8 +234,8 @@ module_is_current() {
 preflight_basic() {
 	local pw
 	[ "$(id -u)" != 0 ] || refuse "run as deck without sudo; it asks for your password itself"
-	# shellcheck disable=SC1091
-	if [ ! -r /etc/os-release ] || ! ( . /etc/os-release; [ "${ID:-}" = steamos ] ); then
+	# shellcheck disable=SC1090,SC1091
+	if [ ! -r "$OS_RELEASE" ] || ! ( . "$OS_RELEASE"; [ "${ID:-}" = steamos ] ); then
 		refuse "this is not SteamOS (/etc/os-release ID is not steamos)"
 	fi
 	pw=$(passwd -S "${USER:-$(id -un)}" 2>/dev/null | awk '{print $2}') || pw=""
@@ -361,7 +364,7 @@ swap_in() { # staged-dir
 relocate() {
 	TARGET=${DIR_ARG:-$HOME/steam-machine-hdmi21}
 	TARGET=${TARGET%/}
-	if ! printf '%s\n' "$TARGET" | grep -qE '^/home/[A-Za-z0-9._/-]+$'; then
+	if ! printf '%s\n' "$TARGET" | grep -qE "^$HOME_ROOT/[A-Za-z0-9._/-]+\$"; then
 		refuse "install location '$TARGET' must be a path under /home using only letters, digits, . _ - and /"
 	fi
 	case "$TARGET" in
@@ -447,6 +450,7 @@ dry_forward() { # script
 # rebuilding the module, removes a leftover override and keeps the grub drop-ins
 # and markers, so going back to a nofrl image needs nothing from the user.
 do_standdown() {
+	local ov v
 	resolve_install_dir
 	log "native HDMI 2.1: $HDMI21_NATIVE_REASON"
 	log "the package is not needed on kernel $(uname -r); standing the install in $INSTALL_DIR down"
@@ -463,7 +467,15 @@ do_standdown() {
 	if [ "$DRY" = 1 ]; then dry_forward setup-selfheal.sh; else sudo bash "$SELF_DIR/setup-selfheal.sh"; fi
 
 	STEP=3; log "step 3/3: run the self-heal once (drops a leftover patched module)"
-	run sudo env HDMI_FRL_REPO="$SELF_DIR" STATE_DIR="$HOME" sh "$SELF_DIR/selfheal/hdmi-frl-selfheal.sh"
+	# sudo resets the environment, and the self-heal decides "native" on its own:
+	# hand it the same overrides this process decided with, or the two disagree.
+	ov=()
+	for v in HDMI21_NATIVE HDMI21_TEST_MODROOT HDMI21_TEST_NATIVE_MARKERS \
+		HDMI_FRL_TEST_CMDLINE HDMI_FRL_TEST_MODPARAM HDMI_FRL_TEST_GRUBD; do
+		if [ -n "${!v:-}" ]; then ov+=("$v=${!v}"); fi
+	done
+	run sudo env HDMI_FRL_REPO="$SELF_DIR" STATE_DIR="$HOME" ${ov[@]+"${ov[@]}"} \
+		sh "$SELF_DIR/selfheal/hdmi-frl-selfheal.sh"
 	STEP=0
 
 	if [ -d "$CACHE_DIR" ] && ask "Delete the source cache $CACHE_DIR (about 7 GB, only a build needs it)?" n; then
