@@ -82,7 +82,7 @@ esac
 NEPTUNE=$(printf '%s\n' "$KREL" | grep -o 'neptune-[0-9]\+' | head -1 || true)
 [ -n "$NEPTUNE" ] || die "kernel release '$KREL' is not a linux-neptune kernel"
 KPKG="linux-$NEPTUNE"
-BUILD_TREE="/lib/modules/$KREL/build"
+BUILD_TREE="${HDMI21_TEST_MODROOT:-/lib/modules}/$KREL/build"
 
 # A native kernel needs none of this: the patches do not apply to it, so stop
 # before anything is downloaded, installed or created. The decision comes from
@@ -590,6 +590,22 @@ else
 				printf '%s\n' "$(basename "$p")" >> "$SRC/.hdmi21-skipped"
 				continue
 			fi
+			# 0001 is what makes the sink negotiate VRR over FRL. When it does not
+			# apply because the tree already carries that code, this kernel is
+			# native after all (the stock module was not readable to say so).
+			case "$(basename "$p")" in
+			0001-*)
+				if source_is_native "$SRC"; then
+					reason="the kernel source already carries the FRL feature mask default and the FRL VRR path"
+					if command -v hdmi21_native_stamp >/dev/null 2>&1; then
+						hdmi21_native_stamp "$OUT_DIR" source "$reason" \
+							|| log "WARNING could not write the native stamp in $OUT_DIR"
+					fi
+					log "native HDMI 2.1: kernel $KREL: $reason; $(basename "$p") does not apply and this package is not needed, nothing to build"
+					exit 10
+				fi
+				die "$(basename "$p") does not apply to $TAG and the source does not look native either; please report this kernel ($KREL)" ;;
+			esac
 			die "$(basename "$p") does not apply to $TAG; this kernel may already carry the fix or need an updated patch"
 		}
 		patch_applied "$p" \
