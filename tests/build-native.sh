@@ -218,6 +218,36 @@ env STUB_UNAME="$REL" PATH="$T/bin2:$PATH" JOBS=1 HDMI21_TEST_MODROOT="$T/modroo
 expect "after the stamp: exit 10 before any source is read" 10 "$RC"
 expect "after the stamp: no cache directory" no "$([ -e "$T/cache3" ] && echo yes || echo no)"
 
+# detection forced off (HDMI21_NATIVE=0, which setup and the self-heal set for
+# .hdmi21-force-build): 0001 failing is a build failure, not a stand-down. No
+# stamp, no exit 10, and the message still hints that the source looks native.
+h=$(mksrc native "$S1" "$S2")
+REL=7.3.9-valve1-1-neptune-73-g$h
+mkdir -p "$T/modroot2/$REL/build"
+RC=0
+rm -rf "$T/cache2" "$T/work2" "$T/out2"
+env STUB_UNAME="$REL" PATH="$T/bin2:$PATH" JOBS=1 HDMI21_NATIVE=0 HDMI21_TEST_MODROOT="$T/modroot2" \
+	HDMI_FRL_TEST_CMDLINE="$T/cmdline.mask" HDMI_FRL_TEST_MODPARAM="$T/empty-dir" \
+	bash "$BUILD" --cache-dir "$T/cache2" --work-dir "$T/work2" --out-dir "$T/out2" \
+	--src-tarball "$T/native.src.tar.gz" > "$T/stdout" 2> "$T/stderr" || RC=$?
+ERR=$(cat "$T/stderr")
+expect "forced build, 0001 fails on a native tree: exit 1, not 10" 1 "$RC"
+expect_in "forced build, 0001 fails on a native tree: the failure says forced off" "detection is forced off" "$ERR"
+expect_in "forced build, 0001 fails on a native tree: hints that the source looks native" "the source looks native" "$ERR"
+expect "forced build, 0001 fails on a native tree: no stamp" no "$([ -e "$T/out2/amdgpu-$REL.native" ] && echo yes || echo no)"
+h=$(mksrc plain 'uint amdgpu_dc_feature_mask = 2;' 'nothing here')
+REL=7.3.9-valve1-1-neptune-73-g$h
+mkdir -p "$T/modroot2/$REL/build"
+RC=0
+rm -rf "$T/cache2" "$T/work2" "$T/out2"
+env STUB_UNAME="$REL" PATH="$T/bin2:$PATH" JOBS=1 HDMI21_NATIVE=0 HDMI21_TEST_MODROOT="$T/modroot2" \
+	HDMI_FRL_TEST_CMDLINE="$T/cmdline.mask" HDMI_FRL_TEST_MODPARAM="$T/empty-dir" \
+	bash "$BUILD" --cache-dir "$T/cache2" --work-dir "$T/work2" --out-dir "$T/out2" \
+	--src-tarball "$T/plain.src.tar.gz" > "$T/stdout" 2> "$T/stderr" || RC=$?
+ERR=$(cat "$T/stderr")
+expect "forced build, 0001 fails on a plain tree: exit 1" 1 "$RC"
+case "$ERR" in *"the source looks native"*) bad "forced build, plain tree: no native hint" ;; *) ok "forced build, plain tree: no native hint" ;; esac
+
 h=$(mksrc s1only "$S1" 'nothing here')
 REL=7.3.9-valve1-1-neptune-73-g$h
 mkdir -p "$T/modroot2/$REL/build"

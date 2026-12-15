@@ -595,6 +595,15 @@ else
 			# native after all (the stock module was not readable to say so).
 			case "$(basename "$p")" in
 			0001-*)
+				# HDMI21_NATIVE=0 (or .hdmi21-force-build, which the callers turn
+				# into it) says to build whatever the kernel is: a failure here is
+				# a build failure, not a reason to stamp the kernel native and
+				# stand down, which the caller would only undo by building again.
+				if [ "${HDMI21_NATIVE:-}" = 0 ]; then
+					hint=""
+					if source_is_native "$SRC"; then hint="; the source looks native, so the package is probably not needed (unset HDMI21_NATIVE / remove .hdmi21-force-build to let it stand down)"; fi
+					die "$(basename "$p") does not apply to $TAG and detection is forced off (HDMI21_NATIVE=0)$hint"
+				fi
 				if source_is_native "$SRC"; then
 					reason="the kernel source already carries the FRL feature mask default and the FRL VRR path"
 					if command -v hdmi21_native_stamp >/dev/null 2>&1; then
