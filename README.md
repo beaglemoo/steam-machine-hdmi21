@@ -142,7 +142,7 @@ rebuild-at-every-boot that 1.1.1 and earlier showed on a native kernel.
 bash ~/steam-machine-hdmi21/setup.sh status
 ```
 
-shows the installed version, whether the kernel is native (`native      yes (...)`
+shows the installed version, whether the kernel is native (`native      yes: <reason>`
 or `no`), the running and configured mode, the units and the current display
 mode. The details:
 

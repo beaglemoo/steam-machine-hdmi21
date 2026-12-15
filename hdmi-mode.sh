@@ -36,6 +36,26 @@ hdmi21_is_native() {
 	[ "$n" = 0 ]
 }
 
+# Is the FRL bit (0x400) of the dcfeaturemask in effect set? The cmdline mask
+# wins; without one the module's own default applies, and a native kernel has
+# the bit on by default (so it runs FRL with nothing on the cmdline).
+frl_running() {
+	CMDLINE=${HDMI_FRL_TEST_CMDLINE:-/proc/cmdline}
+	MODPARAM=${HDMI_FRL_TEST_MODPARAM:-/sys/module/amdgpu/parameters}
+	m=""
+	if [ -r "$CMDLINE" ]; then
+		m=$(tr -s '[:space:]' '\n' < "$CMDLINE" | sed -n 's/^amdgpu\.dcfeaturemask=//p' | tail -1)
+	fi
+	if [ -z "$m" ] && [ -r "$MODPARAM/dcfeaturemask" ]; then
+		m=$(tr -d '[:space:]' < "$MODPARAM/dcfeaturemask")
+	fi
+	case "$m" in
+		0[xX]?*) case ${m#??} in *[!0-9a-fA-F]*) return 1 ;; esac ;;
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ $((m & 1024)) -ne 0 ]
+}
+
 need_root() { [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }; }
 
 case "${1:-status}" in
@@ -59,7 +79,7 @@ CFG
 	echo "FRL disabled in grub (TMDS + VRR). Reboot to apply."
 	;;
   status)
-	if grep -q "$MASK" /proc/cmdline; then echo "running: FRL"; else echo "running: TMDS"; fi
+	if frl_running; then echo "running: FRL"; else echo "running: TMDS"; fi
 	if [ -f "$M" ]; then echo "configured: FRL (next boot)"; else echo "configured: TMDS (next boot)"; fi
 	K=$(uname -r)
 	if [ -f "/lib/modules/$K/updates/amdgpu.ko.zst" ]; then

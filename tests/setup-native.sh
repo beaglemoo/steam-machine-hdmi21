@@ -237,5 +237,71 @@ SETUP_ENV='' run_setup install --yes
 expect "not SteamOS: exits 3" 3 "$RC"
 printf 'ID=steamos\n' > "$T/os-release"
 
+# --- plain `status` and the helpers it calls agree ------------------------------
+# A native kernel that has no stamp yet (the self-heal has not run): full
+# detection reads the module, and the helpers must be told, not re-detect from
+# the release name alone. With no mask on the cmdline the module default decides
+# the running mode, so FRL is on.
+mkdir -p "$T/mp-on" "$T/mp-off"
+echo 1026 > "$T/mp-on/dcfeaturemask"
+echo 2 > "$T/mp-off/dcfeaturemask"
+echo 'BOOT_IMAGE=/boot/vmlinuz quiet' > "$T/cmdline.plain"
+echo 'BOOT_IMAGE=/boot/vmlinuz quiet amdgpu.dcfeaturemask=0x402' > "$T/cmdline.mask"
+line() { printf '%s\n' "$OUT" | grep "^$1" | head -1; }
+
+reset "$N73"; mkmod "$N73" 4
+SETUP_ENV="HDMI_FRL_TEST_CMDLINE=$T/cmdline.plain HDMI_FRL_TEST_MODPARAM=$T/mp-on" run_setup status --dir "$H/steam-machine-hdmi21"
+expect "native, no stamp: status exits 0" 0 "$RC"
+expect_in "native, no stamp: native yes" "native      yes: the stock amdgpu module has the native HDMI 2.1 code (4 of 4 markers)" "$(line native)"
+expect "native, no stamp: one pair of parentheses in the native line" 1 "$(line native | tr -cd '(' | wc -c | tr -d ' ')"
+expect "native, no stamp: hdmi-mode agrees on the module" "amdgpu: stock module with native HDMI 2.1 (VRR over FRL works)" "$(line amdgpu)"
+expect "native, no stamp: the default mask means FRL is running" "running: FRL" "$(line running:)"
+expect_in "native, no stamp: hdmi-allm agrees" "allm running: native kernel" "$OUT"
+expect_not_in "native, no stamp: no TMDS verdict from the helper" "running: TMDS" "$OUT"
+expect_not_in "native, no stamp: the helper does not call the module stock-only" "no VRR on an FRL link" "$OUT"
+
+# a native kernel booted with an explicit mask that has no FRL bit runs TMDS
+echo 'quiet amdgpu.dcfeaturemask=0x2' > "$T/cmdline.low"
+SETUP_ENV="HDMI_FRL_TEST_CMDLINE=$T/cmdline.low HDMI_FRL_TEST_MODPARAM=$T/mp-on" run_setup status --dir "$H/steam-machine-hdmi21"
+expect "explicit mask without the FRL bit beats the module default" "running: TMDS" "$(line running:)"
+
+# not native: the module has no markers and the default mask has no FRL bit
+reset "$NOFRL"; mkmod "$NOFRL" 0
+SETUP_ENV="HDMI_FRL_TEST_CMDLINE=$T/cmdline.plain HDMI_FRL_TEST_MODPARAM=$T/mp-off" run_setup status --dir "$H/steam-machine-hdmi21"
+expect "build kernel: native no" "native      no" "$(line native)"
+expect "build kernel: hdmi-mode says stock" "amdgpu: stock module (no VRR on an FRL link)" "$(line amdgpu)"
+expect "build kernel: no mask means TMDS" "running: TMDS" "$(line running:)"
+expect_in "build kernel: hdmi-allm does not claim native" "allm running: patched module not loaded" "$OUT"
+SETUP_ENV="HDMI_FRL_TEST_CMDLINE=$T/cmdline.mask HDMI_FRL_TEST_MODPARAM=$T/mp-off" run_setup status --dir "$H/steam-machine-hdmi21"
+expect "build kernel: the cmdline mask means FRL" "running: FRL" "$(line running:)"
+
+# a helper that would otherwise detect native on its own is overruled when the
+# full detection says no (HDMI21_NATIVE=0 in the stamp-less, module-less case)
+reset "$N73"
+mkdir -p "$H/steam-machine-hdmi21/out"
+printf 'module\nfake\n' > "$H/steam-machine-hdmi21/out/amdgpu-$N73.native"
+SETUP_ENV="HDMI_FRL_TEST_CMDLINE=$T/cmdline.plain HDMI_FRL_TEST_MODPARAM=$T/mp-on" run_setup status --dir "$H/steam-machine-hdmi21"
+expect_in "stamped: native yes" "native      yes: fake" "$(line native)"
+expect "stamped: hdmi-mode agrees" "amdgpu: stock module with native HDMI 2.1 (VRR over FRL works)" "$(line amdgpu)"
+
+# --- hdmi-mode.sh alone, under dash, on the effective mask ------------------------
+mode_status() { # cmdline-file modparam-dir [VAR=value ...]
+	local c=$1 m=$2
+	shift 2
+	env PATH="$T/bin:$PATH" STATE_DIR="$H" HDMI_FRL_TEST_CMDLINE="$c" HDMI_FRL_TEST_MODPARAM="$m" "$@" \
+		dash "$ROOT/hdmi-mode.sh" status 2>&1 | sed -n 1p
+}
+if command -v dash > /dev/null 2>&1; then
+	expect "hdmi-mode (dash): cmdline mask 0x402" "running: FRL" "$(mode_status "$T/cmdline.mask" "$T/mp-off")"
+	expect "hdmi-mode (dash): no cmdline mask, default 1026" "running: FRL" "$(mode_status "$T/cmdline.plain" "$T/mp-on")"
+	expect "hdmi-mode (dash): no cmdline mask, default 2" "running: TMDS" "$(mode_status "$T/cmdline.plain" "$T/mp-off")"
+	expect "hdmi-mode (dash): cmdline 0x2 over default 1026" "running: TMDS" "$(mode_status "$T/cmdline.low" "$T/mp-on")"
+	expect "hdmi-mode (dash): no module parameter at all" "running: TMDS" "$(mode_status "$T/cmdline.plain" "$T/empty")"
+	echo 'quiet amdgpu.dcfeaturemask=junk' > "$T/cmdline.junk"
+	expect "hdmi-mode (dash): a junk mask is not FRL and does not abort" "running: TMDS" "$(mode_status "$T/cmdline.junk" "$T/mp-on")"
+else
+	printf 'skipped hdmi-mode under dash (no dash)\n'
+fi
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

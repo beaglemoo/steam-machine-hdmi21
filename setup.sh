@@ -662,22 +662,30 @@ do_allm() {
 
 # --- status ---------------------------------------------------------------
 do_status() {
-	local k vm unit
+	local k vm unit nv
 	k=$(uname -r)
 	resolve_install_dir
 	echo "version     $VERSION"
 	echo "install dir $INSTALL_DIR"
 	echo "kernel      $k"
 	native_detect full "$INSTALL_DIR/out"
-	if [ "$NATIVE_RC" = 0 ]; then echo "native      yes ($HDMI21_NATIVE_REASON)"; else echo "native      no"; fi
+	if [ "$NATIVE_RC" = 0 ]; then
+		nv=1
+		echo "native      yes: $HDMI21_NATIVE_REASON"
+	else
+		nv=0
+		echo "native      no"
+	fi
 	if [ -f "$INSTALL_DIR/out/amdgpu-$k.ko.zst.vermagic" ]; then
 		vm=$(cat "$INSTALL_DIR/out/amdgpu-$k.ko.zst.vermagic")
 		echo "built       $vm"
 	else
 		echo "built       no module for this kernel in $INSTALL_DIR/out"
 	fi
-	sh "$SELF_DIR/hdmi-mode.sh" status || true
-	sh "$SELF_DIR/hdmi-allm.sh" status || true
+	# The helpers detect on their own (cached: a stamp or the release name only),
+	# which can disagree with the full detection above; give them its verdict.
+	env HDMI21_NATIVE="$nv" sh "$SELF_DIR/hdmi-mode.sh" status || true
+	env HDMI21_NATIVE="$nv" sh "$SELF_DIR/hdmi-allm.sh" status || true
 	for unit in hdmi-frl-grub hdmi-frl-resume hdmi-frl-rebuild; do
 		printf '%-18s enabled=%s active=%s\n' "$unit" \
 			"$(systemctl is-enabled "$unit" 2>/dev/null || true)" \
