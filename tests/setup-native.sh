@@ -277,6 +277,15 @@ expect_in "native, no stamp: hdmi-allm agrees" "allm running: native kernel" "$O
 expect_not_in "native, no stamp: no TMDS verdict from the helper" "running: TMDS" "$OUT"
 expect_not_in "native, no stamp: the helper does not call the module stock-only" "no VRR on an FRL link" "$OUT"
 
+# the stand-down removed the override but the patched module is still loaded
+mkdir -p "$T/modsys-patched" "$T/modsys-stock"
+printf 'O\n' > "$T/modsys-patched/taint"
+: > "$T/modsys-stock/taint"
+SETUP_ENV="HDMI_FRL_TEST_CMDLINE=$T/cmdline.plain HDMI_FRL_TEST_MODPARAM=$T/mp-on HDMI_FRL_TEST_MODSYS=$T/modsys-patched" run_setup status --dir "$H/steam-machine-hdmi21"
+expect_in "native, override still loaded: status says to reboot" "still loaded; reboot to load the stock native module" "$(line module)"
+SETUP_ENV="HDMI_FRL_TEST_CMDLINE=$T/cmdline.plain HDMI_FRL_TEST_MODPARAM=$T/mp-on HDMI_FRL_TEST_MODSYS=$T/modsys-stock" run_setup status --dir "$H/steam-machine-hdmi21"
+expect_not_in "native, stock module loaded: no reboot line" "still loaded" "$OUT"
+
 # a native kernel booted with an explicit mask that has no FRL bit runs TMDS
 echo 'quiet amdgpu.dcfeaturemask=0x2' > "$T/cmdline.low"
 SETUP_ENV="HDMI_FRL_TEST_CMDLINE=$T/cmdline.low HDMI_FRL_TEST_MODPARAM=$T/mp-on" run_setup status --dir "$H/steam-machine-hdmi21"

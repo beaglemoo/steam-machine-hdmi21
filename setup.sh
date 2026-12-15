@@ -675,6 +675,14 @@ do_allm() {
 }
 
 # --- status ---------------------------------------------------------------
+# The patched module loaded at boot (out-of-tree taint) while its override file
+# is gone: the native stand-down removed it, the stock module loads after a reboot.
+loaded_override_orphan() { # kernel
+	[ ! -f "/lib/modules/$1/updates/amdgpu.ko.zst" ] || return 1
+	case "$(cat "$JSON_MODSYS/taint" 2>/dev/null || true)" in *O*) return 0 ;; esac
+	return 1
+}
+
 do_status() {
 	local k vm unit nv
 	k=$(uname -r)
@@ -686,6 +694,9 @@ do_status() {
 	if [ "$NATIVE_RC" = 0 ]; then
 		nv=1
 		echo "native      yes: $HDMI21_NATIVE_REASON"
+		if loaded_override_orphan "$k"; then
+			echo "module      the patched amdgpu override was removed but is still loaded; reboot to load the stock native module"
+		fi
 	else
 		nv=0
 		echo "native      no"
@@ -727,6 +738,7 @@ REBUILD_UNIT=${HDMI21_REBUILD_UNIT:-hdmi-frl-rebuild}
 JSON_SYSFS=${HDMI_FRL_TEST_SYSFS:-/sys/class/drm}
 JSON_DEBUGFS=${HDMI_FRL_TEST_DEBUGFS:-/sys/kernel/debug/dri}
 JSON_MODPARAM=${HDMI_FRL_TEST_MODPARAM:-/sys/module/amdgpu/parameters}
+JSON_MODSYS=${HDMI_FRL_TEST_MODSYS:-/sys/module/amdgpu}
 JSON_GRUBD=${HDMI_FRL_TEST_GRUBD:-/etc/default/grub.d}
 JSON_CMDLINE=${HDMI_FRL_TEST_CMDLINE:-/proc/cmdline}
 # What amdgpu.hdmi_allm_default is when nothing sets it: 2, Always On, as
@@ -1064,7 +1076,7 @@ do_status_json() {
 	local u_grub u_resume u_rebuild a_grub a_rebuild
 	local src rb_state=idle rb_h="" rb_l="" grubj jout
 	local reasons="" reason_txt="" reboot_needed=0 sep
-	local nat=0 n_src="" n_reason="" n_rc mp_mask
+	local nat=0 n_src="" n_reason="" n_rc mp_mask m_stale=0
 
 	k=$(uname -r 2>/dev/null || true)
 	now=$(date +%s 2>/dev/null || true)
@@ -1129,8 +1141,8 @@ do_status_json() {
 		case "$fn" in */updates/amdgpu.ko*) m_res=1 ;; esac
 	fi
 	[ "$m_inst" = 1 ] && [ -n "$k" ] && [ "${m_vm%% *}" = "$k" ] && m_match=1
-	[ -d /sys/module/amdgpu ] && m_loaded=1
-	case "$(cat /sys/module/amdgpu/taint 2>/dev/null || true)" in *O*) m_taint=1 ;; esac
+	[ -d "$JSON_MODSYS" ] && m_loaded=1
+	case "$(cat "$JSON_MODSYS/taint" 2>/dev/null || true)" in *O*) m_taint=1 ;; esac
 	if [ "$m_inst" = 1 ]; then
 		btime=$({ awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null; } || true)
 		mt=$(stat -c %Y "$upd" 2>/dev/null || true)
@@ -1139,7 +1151,7 @@ do_status_json() {
 			*) [ -n "$btime" ] && [ -n "$mt" ] && [ "$mt" -ge "$btime" ] && m_after=1 ;;
 		esac
 		if [ "$m_loaded" = 1 ] && command -v modinfo >/dev/null 2>&1; then
-			ls=$(cat /sys/module/amdgpu/srcversion 2>/dev/null || true)
+			ls=$(cat "$JSON_MODSYS/srcversion" 2>/dev/null || true)
 			fs=$({ modinfo -F srcversion "$upd" 2>/dev/null | head -1; } || true)
 			if [ -n "$ls" ] && [ -n "$fs" ]; then
 				if [ "$ls" = "$fs" ]; then m_srcmatch=1; else m_srcmatch=0; fi
@@ -1152,6 +1164,13 @@ do_status_json() {
 		fi
 	elif [ "$nat" = 1 ]; then
 		m_state=native
+		# The stand-down removed the override, but the module loaded at boot is
+		# still the patched one (out-of-tree taint) until the next reboot: this
+		# is not native yet.
+		if [ "$m_loaded" = 1 ] && [ "$m_taint" = 1 ]; then
+			m_state=patched-loaded
+			m_stale=1
+		fi
 	fi
 
 	# display: the first connected HDMI connector, else the first one
@@ -1327,6 +1346,10 @@ do_status_json() {
 	if [ "$m_state" = installed-needs-reboot ]; then
 		reasons="${reasons}${sep}\"module_installed_not_loaded\""; sep=","
 		reason_txt="${reason_txt:+$reason_txt; }the patched amdgpu module is installed but not loaded"
+	fi
+	if [ "$m_stale" = 1 ]; then
+		reasons="${reasons}${sep}\"module_removed_still_loaded\""; sep=","
+		reason_txt="${reason_txt:+$reason_txt; }the patched amdgpu module was removed but is still loaded, the stock native module loads at the next boot"
 	fi
 	if [ "$rb_state" = succeeded-needs-reboot ]; then
 		reasons="${reasons}${sep}\"rebuild_succeeded\""; sep=","

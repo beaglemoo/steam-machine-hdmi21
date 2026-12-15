@@ -13,7 +13,9 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 SETUP=$HERE/../setup.sh
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/inst/out" "$T/home" "$T/empty" "$T/mp-on" "$T/mp-off"
+mkdir -p "$T/bin" "$T/inst/out" "$T/home" "$T/empty" "$T/mp-on" "$T/mp-off" "$T/mod-patched" "$T/mod-stock"
+printf 'O\n' > "$T/mod-patched/taint"
+: > "$T/mod-stock/taint"
 
 N73=7.3.5-valve1-1-neptune-73-gb34e3e1d99a9
 NOFRL=7.2.15-valve1-nofrl2-1-neptune-72-g6733856ed39d
@@ -124,6 +126,27 @@ printf 'GRUB_CMDLINE_LINUX_DEFAULT="x"\n' > "$T/grubd/hdmi-frl.cfg"
 run_status "$N73"
 expect "dropin is read from HDMI_FRL_TEST_GRUBD" True "$(field 'd["mode"]["dropin"]')"
 rm -f "$T/grubd/hdmi-frl.cfg"
+
+# --- the override was removed but is still loaded ---------------------------
+# The stand-down deletes the module file; the loaded one (out-of-tree taint) stays
+# until the next boot, so the state is not "native" yet and a reboot is due.
+stamp "$N73"
+run_status "$N73" HDMI_FRL_TEST_MODSYS="$T/mod-patched"
+expect "override still loaded: native is detected" True "$(field 'd["native"]["detected"]')"
+expect "override still loaded: module.state is not native" patched-loaded "$(field 'd["module"]["state"]')"
+expect "override still loaded: module.loaded" True "$(field 'd["module"]["loaded"]')"
+expect "override still loaded: module.installed is false" False "$(field 'd["module"]["installed"]')"
+expect "override still loaded: reboot reason" "['module_removed_still_loaded']" "$(field 'd["reboot_reasons"]')"
+expect "override still loaded: reboot needed" True "$(field 'd["reboot_needed"]')"
+expect "override still loaded: reboot reason in words" True "$(field '"still loaded" in d["reboot_reason"]')"
+expect "override still loaded: rebuild.state stays not-needed" not-needed "$(field 'd["rebuild"]["state"]')"
+run_status "$N73" HDMI_FRL_TEST_MODSYS="$T/mod-stock"
+expect "stock module loaded: module.state native" native "$(field 'd["module"]["state"]')"
+expect "stock module loaded: no reboot reasons" "[]" "$(field 'd["reboot_reasons"]')"
+unstamp
+run_status "$N73" HDMI_FRL_TEST_MODSYS="$T/mod-patched"
+expect "not native, tainted module and no file: unchanged (stock)" stock "$(field 'd["module"]["state"]')"
+expect "not native, tainted module and no file: no new reason" "['mode_configured_differs']" "$(field 'd["reboot_reasons"]')"
 
 # --- every 1.1.1 key is still there, in place ------------------------------
 stamp "$N73"

@@ -51,6 +51,9 @@ All notable changes to this project are documented here. The format follows
 - On a native kernel `build.sh` died at `git am 0001`, the self-heal downloaded
   the source and failed again on every boot, and `setup.sh install` stopped at
   step 1 of 5. All three now recognise the kernel and stop quietly.
+- `status --json` no longer reports `module.state` `native` while the patched
+  module is still loaded after the stand-down: it reads `patched-loaded` with the
+  new reboot reason `module_removed_still_loaded`.
 
 ## [1.1.1] - 2026-12-10
 
