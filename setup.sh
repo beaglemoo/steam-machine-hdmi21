@@ -232,12 +232,18 @@ module_is_current() {
 
 # 1-3: run before anything is changed; uninstall needs only these.
 preflight_basic() {
-	local pw
 	[ "$(id -u)" != 0 ] || refuse "run as deck without sudo; it asks for your password itself"
 	# shellcheck disable=SC1090,SC1091
 	if [ ! -r "$OS_RELEASE" ] || ! ( . "$OS_RELEASE"; [ "${ID:-}" = steamos ] ); then
 		refuse "this is not SteamOS (/etc/os-release ID is not steamos)"
 	fi
+}
+
+# Anything that runs sudo needs a password; a fresh install on a native kernel
+# does not, so this is separate from preflight_basic and install calls it only
+# once it knows it will use sudo.
+preflight_password() {
+	local pw
 	pw=$(passwd -S "${USER:-$(id -un)}" 2>/dev/null | awk '{print $2}') || pw=""
 	case "$pw" in
 		NP|L)
@@ -1352,10 +1358,12 @@ case "$CMD" in
 	status) if [ "$JSON" = 1 ]; then do_status_json; else do_status; fi ;;
 	allm)
 		preflight_basic
+		preflight_password
 		start_logging
 		do_allm ;;
 	uninstall)
 		preflight_basic
+		preflight_password
 		start_logging
 		do_uninstall ;;
 	install)
@@ -1367,6 +1375,7 @@ case "$CMD" in
 			native_summary
 			exit 5
 		fi
+		preflight_password
 		if [ "${HDMI21_RELOCATED:-0}" != 1 ]; then relocate; fi
 		start_logging
 		normalise_modes "$SELF_DIR"

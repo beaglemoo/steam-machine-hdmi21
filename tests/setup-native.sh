@@ -198,5 +198,44 @@ SETUP_ENV='' run_setup install --dry-run --yes
 expect_in "custom dir, build kernel: upgrades the existing install" "would upgrade $H/mydir from" "$OUT"
 expect "custom dir, build kernel: no copy in the default location" no "$(exists "$H/steam-machine-hdmi21")"
 
+# --- a user with no sudo password -------------------------------------------
+# A fresh install on a native kernel runs nothing as root, so the missing
+# password must not stop it; everything that does use sudo still asks for one.
+reset "$N73"; mkmod "$N73" 4
+echo NP > "$T/pwstate"
+SETUP_ENV='' run_setup install --yes
+expect "no password, fresh install on a native kernel: exits 5" 5 "$RC"
+expect_in "no password, fresh install on a native kernel: explains" "not needed" "$OUT"
+expect "no password, fresh install on a native kernel: nothing copied" no "$(exists "$H/steam-machine-hdmi21")"
+expect "no password, fresh install on a native kernel: no sudo" 0 "$(called sudo)"
+
+reset "$N73"; mkmod "$N73" 4
+echo NP > "$T/pwstate"
+mkinstall "$H/steam-machine-hdmi21"
+SETUP_ENV='' run_setup install --yes
+expect "no password, existing install on a native kernel: exits 3" 3 "$RC"
+expect_in "no password, existing install on a native kernel: says to set one" "No password is set" "$OUT"
+expect "no password, existing install on a native kernel: no sudo" 0 "$(called sudo)"
+
+reset "$NOFRL"; mkmod "$NOFRL" 0
+echo NP > "$T/pwstate"
+SETUP_ENV='' run_setup install --yes
+expect "no password, fresh install on a build kernel: exits 3" 3 "$RC"
+expect "no password, fresh install on a build kernel: nothing copied" no "$(exists "$H/steam-machine-hdmi21")"
+
+reset "$N73"; mkmod "$N73" 4
+echo L > "$T/pwstate"
+SETUP_ENV='' run_setup uninstall --yes
+expect "locked password, uninstall: still exits 3" 3 "$RC"
+SETUP_ENV='' run_setup allm always-on --yes
+expect "locked password, allm: still exits 3" 3 "$RC"
+
+# the platform check still comes first and does not need a password
+reset "$N73"; mkmod "$N73" 4
+printf 'ID=arch\n' > "$T/os-release"
+SETUP_ENV='' run_setup install --yes
+expect "not SteamOS: exits 3" 3 "$RC"
+printf 'ID=steamos\n' > "$T/os-release"
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
