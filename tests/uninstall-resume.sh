@@ -28,6 +28,7 @@ for c in steamos-readonly depmod mkinitcpio; do
 	# $T/mkinitcpio.rc, when present, is the exit code of mkinitcpio
 	printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$c" "$T" > "$T/bin/$c"
 done
+# shellcheck disable=SC2016 # the shim expands $(cat ...) itself
 printf 'exit $(cat "%s/mkinitcpio.rc" 2>/dev/null || echo 0)\n' "$T" >> "$T/bin/mkinitcpio"
 # GNU rmdir --ignore-fail-on-non-empty (the BSD rmdir on macOS has no such flag)
 cat > "$T/bin/rmdir" <<'STUB'
