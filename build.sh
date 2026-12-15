@@ -10,6 +10,10 @@
 #
 #   --check-kernel  only check that the running kernel has the FRL code path
 #                   (7.2 or later), print the result and exit
+#
+# Exit codes: 0 built, 1 failed, 10 the stock amdgpu of this kernel already does
+# HDMI 2.1 natively, so nothing was downloaded or built (HDMI21_NATIVE=0 forces a
+# build anyway).
 set -euo pipefail
 
 # The cached bare repo is extracted by whoever ran an earlier build (root from
@@ -47,7 +51,7 @@ case "$MAX_DOWNLOADS" in
 	''|*[!0-9]*) die "HDMI21_MAX_DOWNLOADS must be a non-negative integer, got '$MAX_DOWNLOADS'" ;;
 esac
 
-usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -78,7 +82,25 @@ esac
 NEPTUNE=$(printf '%s\n' "$KREL" | grep -o 'neptune-[0-9]\+' | head -1 || true)
 [ -n "$NEPTUNE" ] || die "kernel release '$KREL' is not a linux-neptune kernel"
 KPKG="linux-$NEPTUNE"
-BUILD_TREE="/lib/modules/$KREL/build"
+BUILD_TREE="${HDMI21_TEST_MODROOT:-/lib/modules}/$KREL/build"
+
+# A native kernel needs none of this: the patches do not apply to it, so stop
+# before anything is downloaded, installed or created. The decision comes from
+# the stock module (lib/native.sh), not from the kernel version.
+if [ -r "$REPO_DIR/lib/native.sh" ]; then
+	# shellcheck disable=SC1091
+	. "$REPO_DIR/lib/native.sh"
+	native_rc=0
+	hdmi21_native_detect full "$OUT_DIR" || native_rc=$?
+	if [ "$native_rc" = 0 ]; then
+		if [ "$CHECK_KERNEL" = 1 ]; then
+			printf 'kernel native: %s (%s)\n' "$KREL" "$HDMI21_NATIVE_REASON"
+		else
+			log "native HDMI 2.1: kernel $KREL $HDMI21_NATIVE_REASON; this package is not needed, nothing to build"
+		fi
+		exit 10
+	fi
+fi
 
 # The patches target the amdgpu DC FRL code path, which first appeared in 7.2.
 # An older kernel has nothing to patch and a newer one may already carry the
@@ -508,6 +530,25 @@ is_optional_patch() {
 	esac
 }
 
+# BEGIN native-source (tests/build-native.sh extracts this block)
+# Does the kernel source at $1 already carry the FRL feature mask default and the
+# FRL VRR path, the two things patch 0001 adds? Used only when 0001 fails to
+# apply, as a last check that the kernel is native after all.
+source_is_native() {
+	local src=$1 f
+	grep -E -q '^[[:space:]]*uint[[:space:]]+amdgpu_dc_feature_mask[[:space:]]*=[^;]*DC_FRL_MASK' \
+		"$src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c" 2>/dev/null || return 1
+	for f in "$src/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c" \
+		"$src/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c"; do
+		[ -f "$f" ] || continue
+		if grep -E -q 'sink_signal[[:space:]]*==[[:space:]]*SIGNAL_TYPE_HDMI_FRL[[:space:]]*\)\)' "$f" 2>/dev/null; then
+			return 0
+		fi
+	done
+	return 1
+}
+# END native-source
+
 skipped_patch() {
 	[ -f "$SRC/.hdmi21-skipped" ] && grep -qxF "$(basename "$1")" "$SRC/.hdmi21-skipped"
 }
@@ -549,6 +590,31 @@ else
 				printf '%s\n' "$(basename "$p")" >> "$SRC/.hdmi21-skipped"
 				continue
 			fi
+			# 0001 is what makes the sink negotiate VRR over FRL. When it does not
+			# apply because the tree already carries that code, this kernel is
+			# native after all (the stock module was not readable to say so).
+			case "$(basename "$p")" in
+			0001-*)
+				# HDMI21_NATIVE=0 (or .hdmi21-force-build, which the callers turn
+				# into it) says to build whatever the kernel is: a failure here is
+				# a build failure, not a reason to stamp the kernel native and
+				# stand down, which the caller would only undo by building again.
+				if [ "${HDMI21_NATIVE:-}" = 0 ]; then
+					hint=""
+					if source_is_native "$SRC"; then hint="; the source looks native, so the package is probably not needed (unset HDMI21_NATIVE / remove .hdmi21-force-build to let it stand down)"; fi
+					die "$(basename "$p") does not apply to $TAG and detection is forced off (HDMI21_NATIVE=0)$hint"
+				fi
+				if source_is_native "$SRC"; then
+					reason="the kernel source already carries the FRL feature mask default and the FRL VRR path"
+					if command -v hdmi21_native_stamp >/dev/null 2>&1; then
+						hdmi21_native_stamp "$OUT_DIR" source "$reason" \
+							|| log "WARNING could not write the native stamp in $OUT_DIR"
+					fi
+					log "native HDMI 2.1: kernel $KREL: $reason; $(basename "$p") does not apply and this package is not needed, nothing to build"
+					exit 10
+				fi
+				die "$(basename "$p") does not apply to $TAG and the source does not look native either; please report this kernel ($KREL)" ;;
+			esac
 			die "$(basename "$p") does not apply to $TAG; this kernel may already carry the fix or need an updated patch"
 		}
 		patch_applied "$p" \

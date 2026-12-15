@@ -32,3 +32,9 @@ captures):
 Extended desktop (derived, from modetest.frl-hdr): modetest.extended has two
 active CRTCs. CRTC 109 (index 0, at 0,0) runs 1920x1080@60 for another output;
 HDMI-A-1's encoder is bound to CRTC 114 (index 1, at 1920,0), 3840x2160@144.
+
+tests/native-detect.sh uses no fixture files: it builds its fake stock amdgpu
+modules (the marker strings between NUL padding) in a temporary directory. The
+markers themselves were checked once against 16 real extracted amdgpu.ko files
+(10 native Preview and Main builds, 6 others incl. 7.2.15-valve1-nofrl and
+-nofrl2); those binaries are not kept in the repository.

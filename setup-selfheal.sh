@@ -74,6 +74,7 @@ unit_text=$(sed \
 
 resume_text=$(sed \
 	-e "s#^ConditionPathExists=.*#ConditionPathExists=$RESUME#" \
+	-e "s#^Environment=STATE_DIR=.*#Environment=STATE_DIR=$state_dir#" \
 	-e "s#^ExecStart=.*#ExecStart=$RESUME#" \
 	"$REPO_DIR/selfheal/$RESUME_UNIT")
 

@@ -363,7 +363,7 @@ handle_connector() {
 
 # --- connectors -----------------------------------------------------------
 main() {
-	local connectors path sysname card conn rc=0
+	local connectors path sysname card conn rc=0 libdir native_rc=0 state_dir owner
 
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -373,6 +373,36 @@ main() {
 			*) die "unknown argument: $1 (see --help)" ;;
 		esac
 	done
+
+	# A native kernel retrains FRL on a hotplug by itself. Cached detection only
+	# (a stamp or the release name): this runs on every resume and must be quick.
+	libdir=${HDMI_FRL_REPO:-$(dirname -- "$0")/..}
+	if [ -r "$libdir/lib/native.sh" ]; then
+		# The state directory is where .hdmi21-force-build lives. The unit sets
+		# STATE_DIR (setup-selfheal.sh), as the boot unit does; a unit written
+		# before that falls back to the home of whoever owns the checkout, never
+		# root's $HOME. A forced build must not be answered with a cached stamp.
+		state_dir=${STATE_DIR:-}
+		if [ -z "$state_dir" ]; then
+			owner=$(stat -c %U "$libdir" 2>/dev/null || true)
+			if [ -n "$owner" ]; then state_dir=$({ getent passwd "$owner" 2>/dev/null | cut -d: -f6; } || true); fi
+		fi
+		[ -n "$state_dir" ] || state_dir=/home/deck
+		if [ -f "$state_dir/.hdmi21-force-build" ]; then export HDMI21_NATIVE=0; fi
+		# shellcheck disable=SC1091
+		. "$libdir/lib/native.sh"
+		hdmi21_native_detect cached "$libdir/out" || native_rc=$?
+		if [ "$native_rc" = 0 ]; then
+			# the stamp is about the stock module on disk; the patched override
+			# may still be the loaded one, and then the retrain below is needed
+			if hdmi21_patched_loaded; then
+				log "native HDMI 2.1 kernel $(uname -r), but the patched amdgpu module is still loaded; carrying on"
+			else
+				log "native HDMI 2.1 kernel $(uname -r), nothing to do"
+				exit 0
+			fi
+		fi
+	fi
 
 	if ! frl_mask_set; then
 		log "no FRL mask on the cmdline, nothing to do"

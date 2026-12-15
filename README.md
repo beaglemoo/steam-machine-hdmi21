@@ -1,5 +1,27 @@
 # steam-machine-hdmi21
 
+> **Does your kernel need this package?** Valve's HDMI 2.1 support is native in
+> some SteamOS kernels and reverted in others. Check `uname -r`:
+>
+> - **Needed**: SteamOS 3.9.7 Stable (`7.2.15-valve1-nofrl-1`) and 3.9.9 Beta
+>   (`7.2.15-valve1-nofrl2-1`). Their stock `amdgpu` lacks the native code. As a
+>   rule of thumb, `nofrl` in `uname -r` means this package is needed.
+> - **Not needed**: 3.10 Preview from `7.3.1-valve2` on, including 3.10.2
+>   Preview (`7.3.5-valve1-1`), and the Preview kernel `7.2.10-valve1` and the
+>   Preview and Main kernels `7.2.15-valve1`. There FRL is on by default, VRR works
+>   over FRL, FRL comes back after a TV wake or input switch and ALLM is sent
+>   while VRR is active. The package notices this by itself and stands down:
+>   `setup.sh install` installs nothing and exits 5, and the self-heal stops
+>   rebuilding.
+> - `7.3.1-valve1`, the very first 3.10 Preview build, is not native; it still
+>   needs the package.
+>
+> Already installed and now on a native kernel? Run the one-line install again to
+> upgrade: it stops the rebuild at every boot and keeps your settings, so
+> switching back to a `nofrl` image needs nothing from you. Or uninstall. Once
+> native support reaches Stable, uninstall. The table under "Kernel support"
+> lists the builds checked.
+
 HDMI 2.1 FRL with working VRR on the Valve Steam Machine, on SteamOS kernel 7.2
 (`linux-neptune-72`) or later.
 
@@ -59,12 +81,14 @@ other scripts yourself after `setup.sh install`; it has already run them.
 
 ## Requirements
 
-- A Steam Machine on SteamOS 3.9 with kernel `linux-neptune-72` or later. The
+- A Steam Machine on SteamOS 3.9 with kernel `linux-neptune-72` or later whose
+  stock `amdgpu` does not already do HDMI 2.1 (see "Kernel support"). The
   installer refuses older kernels, and asks for `HDMI21_ALLOW_UNTESTED_KERNEL=1`
-  on a major version above 7. SteamOS 3.9.7 (`7.2.15-valve1-nofrl`) is
-  reported to need this package again, because Valve reverted its HDMI 2.1
-  series in that build. The build finds its source and the patches apply, but
-  a full build on a device is not verified yet.
+  on a major version above 7. On a native kernel it installs nothing and exits 5.
+  SteamOS 3.9.7 Stable (`7.2.15-valve1-nofrl-1`) and 3.9.9 Beta
+  (`7.2.15-valve1-nofrl2-1`) need this package, because Valve reverted its
+  HDMI 2.1 series in them. The build finds their source and the patches apply,
+  but a full build on a device is not verified yet.
 - A sudo password for the `deck` user. Set one in Konsole with `passwd` if you
   never have; the installer stops and tells you if none is set.
 - SSH enabled beforehand as a recovery path: `sudo systemctl enable --now sshd`.
@@ -108,14 +132,19 @@ none), it does not download or build anything again and reinstalls that module.
 `--no-reboot` skips the reboot prompt, which is not needed for a scripts-only
 upgrade. `HDMI21_REBUILD=1` forces a rebuild.
 
+On a kernel with native HDMI 2.1 the upgrade does not build anything: it stands
+the install down instead (see "Kernel support"). That is the way out of the
+rebuild-at-every-boot that 1.1.1 and earlier showed on a native kernel.
+
 ## Verify
 
 ```
 bash ~/steam-machine-hdmi21/setup.sh status
 ```
 
-shows the installed version, the running and configured mode, the units and the
-current display mode. The details:
+shows the installed version, whether the kernel is native (`native      yes: <reason>`
+or `no`), the running and configured mode, the units and the current display
+mode. The details:
 
 ```
 cat /proc/cmdline | tr ' ' '\n' | grep dcfeaturemask      # amdgpu.dcfeaturemask=0x402
@@ -143,8 +172,8 @@ HPO:   OTG Inst     Link   Pixel Format   Depth   ODM Segments   Lanes   Borrow 
 bash ~/steam-machine-hdmi21/setup.sh status --json [--dir DIR]
 ```
 
-prints one JSON object (schema 1) on stdout and nothing else, for tools such as
-a Decky plugin. It changes nothing, exits 0 whenever it prints the object, and
+prints one JSON object (schema 1) on stdout and nothing else, for other tools
+to read. It changes nothing, exits 0 whenever it prints the object, and
 puts problems it noticed into `warnings`. It reads the install and state
 directories from `hdmi-frl-grub.service`, so it gives the same answer run as
 root or as `deck`; some fields need root (the VRR range, the link dump, pixel format, bit depth and colorimetry) or the journal. `--json`
@@ -157,9 +186,10 @@ or `""` for a unit state).
 | `schema`, `version`, `generated_at`, `boot_id`, `as_root` | Schema number, `VERSION`, epoch seconds, `/proc/sys/kernel/random/boot_id`, whether it ran as root |
 | `install_dir`, `state_dir` | Unit `HDMI_FRL_REPO` (else `--dir`, else the script's own directory); unit `STATE_DIR` (else `$STATE_DIR`, the sudo user's home, the install dir owner's home, `$HOME`) |
 | `installed`, `kernel` | `hdmi-frl-grub.service` exists; `uname -r` |
+| `native` | `detected`: the stock `amdgpu` of this kernel does HDMI 2.1 itself and the package stands down; `source` and `reason`: what decided it (`stamp`, `override`, `module`, ...) and a sentence, both `null` when not detected. Only a stamp (`out/amdgpu-<kernel>.native`, written by the self-heal or a build attempt) or the `HDMI21_NATIVE=1` override can set it here: `status --json` never decompresses the module, so on a native kernel the self-heal has not run on yet it reads `false` |
 | `build` | `module`: `out/amdgpu-<kernel>.ko.zst` exists; `vermagic`; `matches_kernel` |
-| `mode` | `running` (`FRL` if bit `0x400` is set in the last `amdgpu.dcfeaturemask` on the cmdline), `cmdline_mask`, `configured` (marker file present = `FRL`), `marker`, `dropin` (grub drop-in), `consistent` (marker and drop-in agree) |
-| `module` | `installed` override in `updates/`, its `installed_vermagic` and `installed_matches_kernel`, `resolves_to_updates`, `loaded`, `taint_o`, `srcversion_match` (loaded vs installed, `null` if unknown), `installed_after_boot`, and `state`: `patched-loaded`, `installed-needs-reboot` or `stock` |
+| `mode` | `running` (`FRL` if bit `0x400` is set in the last `amdgpu.dcfeaturemask` on the cmdline, or, with none there, in `/sys/module/amdgpu/parameters/dcfeaturemask`: a native kernel has it set by default), `cmdline_mask`, `configured` (marker file present = `FRL`), `marker`, `dropin` (grub drop-in), `consistent` (marker and drop-in agree) |
+| `module` | `installed` override in `updates/`, its `installed_vermagic` and `installed_matches_kernel`, `resolves_to_updates`, `loaded`, `taint_o`, `srcversion_match` (loaded vs installed, `null` if unknown), `installed_after_boot`, and `state`: `patched-loaded`, `installed-needs-reboot`, `native` (a native kernel with no override installed and the stock module loaded) or `stock`. Right after the native stand-down removed the override, the patched module is still loaded until the next boot: that reads `patched-loaded` with `installed` false and the reboot reason `module_removed_still_loaded` |
 | `display` | `connector`, `connected`, `current_mode` (`width`, `height`, `refresh_hz`, `name`), `max_pixel_clock_khz`, `frl_modes_present` (a mode above 1,200,000 kHz in the mode list: the capability, not the link in use), `sink_frl` (the EDID advertises "Max Fixed Rate Link"), plus the objects below |
 | `display.link` | The link in use, classified with the rules `selfheal/hdmi-frl-resume.sh` uses: `state` (`frl`, `tmds` or `unknown`), `rule` (which rule decided it), `dump` (`hpo`, `nohpo` or `incomplete`: what the `amdgpu_dm_dtn_log` debugfs dump showed, root only), `active_pixel_clock_khz` (the CRTC's mode, `null` when idle). All `null`, with a warning, when the script is missing or fails |
 | `display.pixel` | `color_model` (`rgb` or `ycbcr`, from the CRTC colorspace; `null` when it cannot be told), `chroma` (`4:4:4`, `4:2:2` or `4:2:0`) with `chroma_source` (`hpo`: the dump's HPO row, FRL only; `rgb`: RGB implies 4:4:4; `tmds-clock`: a TMDS link above 600 MHz can only carry 4:2:0), `bpc` with `bpc_source` (`hpo` or `crtc`), `colorimetry` (the CRTC colorspace name, for example `BT2020_RGB`). The HPO row and the CRTC debugfs files need root; without them these are `null` and a warning says so. A TMDS link below 600 MHz with YCbCr leaves `chroma` `null` |
@@ -169,14 +199,19 @@ or `""` for a unit state).
 | `vrr` | `capable` (`vrr_capable` property) and `range` (`min_hz`, `max_hz` from debugfs, root only; `null` when 0 to 0) |
 | `allm` | `capable` (`allm_capable` property) and `mode` (`allm_mode` property: `disabled`, `dynamic` or `always_on`); `null` when the property is missing. `active`: ALLM is being signalled on the live stream (`crtc-N/amdgpu_current_hdmi`, patched module, root only). `driver_default`: the value the loaded module runs with (`/sys/module/amdgpu/parameters/hdmi_allm_default`; `null` for a module without patch 0003). `configured`: the value in the grub drop-in `hdmi21-allm.cfg` (`null` when none: the module default applies) |
 | `units` | `hdmi-frl-grub`, `hdmi-frl-resume`, `hdmi-frl-rebuild`, each with `load`, `enabled`, `active`, `sub`, `result`; the rebuild unit disappears once it has finished |
-| `rebuild` | `state`: `idle`, `running`, `succeeded-needs-reboot` or `failed`, read from this boot's journal; `last_line`, `source_unit`, `log_command` |
-| `reboot_needed`, `reboot_reasons`, `reboot_reason` | Reasons are `module_installed_not_loaded`, `rebuild_succeeded`, `mode_configured_differs`, `allm_configured_differs` (the value the next boot will use, the drop-in's or else the module default of always on, differs from the loaded `driver_default`); `reboot_reason` is the same in words |
+| `rebuild` | `state`: `idle`, `running`, `succeeded-needs-reboot`, `failed` or `not-needed` (a native kernel, unless a rebuild is running), read from this boot's journal; `last_line`, `source_unit`, `log_command` |
+| `reboot_needed`, `reboot_reasons`, `reboot_reason` | Reasons are `module_installed_not_loaded`, `module_removed_still_loaded` (a native kernel, override removed, patched module still loaded), `rebuild_succeeded`, `mode_configured_differs` (never on a native kernel), `allm_configured_differs` (the value the next boot will use, the drop-in's or else the module default of always on, differs from the loaded `driver_default`); `reboot_reason` is the same in words |
 | `tools` | `modetest`, `edid_decode` present; `journal_readable` |
 | `warnings` | Strings; empty when everything could be read |
 
 The rebuild log is `journalctl -b -u hdmi-frl-rebuild -u hdmi-frl-grub`. When the
 transient rebuild unit could not be started, the boot unit rebuilds inline and
 `source_unit` is `hdmi-frl-grub`.
+
+Schema 1 stays: the `native` object is new in 1.2.0 and every other key keeps its
+name, type and position. `module.state` and `rebuild.state` gained the values
+`native` and `not-needed`, so a consumer has to tolerate enum values it does not
+know.
 
 ## ALLM
 
@@ -241,6 +276,70 @@ returns to TMDS (4K120 4:2:0, VRR still works on the stock path):
 sudo sh ~/steam-machine-hdmi21/hdmi-mode.sh tmds && sudo reboot
 ```
 
+## Kernel support
+
+Which SteamOS kernels need this package. "Binary-verified" means the stock
+`amdgpu.ko` of that build was taken apart and checked for the native code; the
+kernel was not run on a device. "Device-tested" means the package was built and
+run on a Steam Machine.
+
+| SteamOS | `uname -r` | Package needed | Basis |
+| --- | --- | --- | --- |
+| 3.9.7 Stable | `7.2.15-valve1-nofrl-1-neptune-72-g904927b2f2ed` | yes | binary-verified |
+| 3.9.9 Beta | `7.2.15-valve1-nofrl2-1-neptune-72-g6733856ed39d` | yes | binary-verified |
+| 3.9.5 and earlier | `7.2.7-valve2-2` (3.9.5), `7.2.7-valve1`, `7.2.4-valve1` | yes | device-tested |
+| earlier 7.2 builds | `7.2.0-valve1-1`, `7.2.7-valve2-3` | yes | binary-verified |
+| 3.10 Preview, first build | `7.3.1-valve1-1-neptune-73-g205189b410aa` | yes, not native | binary-verified |
+| Preview | `7.2.10-valve1-3-neptune-72-g1b214a39f3cb` | no, native | binary-verified |
+| Preview and Main | `7.2.15-valve1-1` and `7.2.15-valve1-2` (`-neptune-72-g5eb2d6df7885`) | no, native | binary-verified |
+| 3.10 Preview | `7.3.1-valve2-1-neptune-73-g0ed55b10a784` | no, native | binary-verified |
+| 3.10 Preview | `7.3.1-valve3-1-neptune-73-g6fbfd992c8fe` | no, native | binary-verified |
+| 3.10.2 Preview | `7.3.5-valve1-1-neptune-73-gb34e3e1d99a9` | no, native | binary-verified |
+
+The kernel version cannot tell the two apart (the `nofrl` builds revert what the
+`7.2.10` to `7.2.15` builds ship, and `7.3.1-valve1` predates it), so the package
+looks at the stock `amdgpu.ko` of the running kernel in `/lib/modules`. A native
+module has four strings that no other build has: the ALLM flip log, the VRR
+capability log, `HDMI FRL retrain failed` and `mod_build_infopacket_vtem`; three
+or more of the four count as native, none as not, one or two as unclear. When the
+module cannot be read, the default `dcfeaturemask` (bit `0x400` set means
+native) and a `nofrl` release name decide, and when those disagree or are
+missing the package assumes it is needed and behaves as in 1.1.1. If a
+patch does not apply, `build.sh` also checks the kernel source for the FRL mask
+default and the FRL VRR path before giving up.
+
+On a native kernel:
+
+- `setup.sh install` prints why and exits **5** (not needed) before it copies,
+  asks or changes anything. If the package is already installed it stops a running
+  rebuild, refreshes the self-heal units, runs the self-heal once and offers to
+  delete the source cache (default no), then exits 5. The grub drop-in and the
+  marker stay.
+- The self-heal logs `hdmi-frl: native HDMI 2.1 in <kernel> (<reason>), not
+  rebuilding`, removes a leftover `updates/amdgpu.ko.zst` and stops before the
+  module step. A later SteamOS image without native support (a `nofrl` build) is
+  picked up again on the next boot with no action from you. If the removal fails
+  the self-heal exits 6 (`setup.sh` reports an error and exits 1, not 5) and keeps
+  `out/amdgpu-<kernel>.native-cleanup-pending`; every boot of that kernel then runs
+  `uninstall.sh --resume`, which finishes `depmod` and the initramfs rebuild even
+  when the module file is already gone, until it succeeds.
+- `build.sh` exits **10** without downloading anything; `--check-kernel` prints
+  `kernel native: ...` and exits 10. `setup.sh allm` exits 5: the native kernel
+  ignores `amdgpu.hdmi_allm_default` and sends ALLM itself while VRR is active.
+- The resume unit stays installed and logs that there is nothing to do; the
+  kernel retrains FRL on a hotplug by itself.
+- The decision is stamped in `out/amdgpu-<kernel>.native`, so `status` and the
+  resume unit need not unpack the module again.
+
+To override the detection, set `HDMI21_NATIVE=1` (treat the kernel as native) or
+`HDMI21_NATIVE=0` (build anyway) in the environment, or create the file
+`~/.hdmi21-force-build` to make the installer, `build.sh` through it, the
+self-heal, the resume unit and the status JSON all behave as if the kernel were
+not native (with the override on, a patch that does not apply is a plain build
+failure, never a reason to stand down). Exit
+codes: `build.sh` 0 built, 1 failed, 10 native; `setup.sh` 0 ok, 1 a step failed,
+2 usage, 3 refused, 4 declined, 5 not needed (native).
+
 ## Tested on
 
 | Hardware | Display | Kernel |
@@ -253,8 +352,10 @@ sudo sh ~/steam-machine-hdmi21/hdmi-mode.sh tmds && sudo reboot
 At 3840x2160 144 Hz, 10-bit 4:4:4, HDR, VRR 40-144 Hz. Reports for other TVs and
 monitors are welcome as GitHub issues.
 
-SteamOS 3.9.7 (7.2.15-valve1nofrl-1) is not in the table: the patches apply to
-its source and the build finds it, but it is untested on a device.
+SteamOS 3.9.7 (`7.2.15-valve1-nofrl-1`) and 3.9.9 Beta are not in the table: the
+patches apply to their source and the build finds it, but they are untested on a
+device. "Kernel support" above lists every kernel checked and which need the
+package.
 
 ## Credits
 
@@ -442,9 +543,12 @@ it:
    missing.
    The ALLM drop-in is recreated from its own marker the same way, whether or
    not the FRL marker exists.
-3. Reinstalls the patched module if `out/` already holds one whose vermagic
+3. Stops here on a native HDMI 2.1 kernel (see "Kernel support"): it logs
+   that, removes a leftover patched module and rebuilds nothing. The drop-ins
+   and markers are left alone.
+4. Reinstalls the patched module if `out/` already holds one whose vermagic
    matches the running kernel.
-4. Otherwise starts `build.sh` followed by `install.sh` in a detached transient
+5. Otherwise starts `build.sh` followed by `install.sh` in a detached transient
    unit called `hdmi-frl-rebuild`, so that a kernel change does not block the
    boot for the length of a download and a compile. Follow it with
    `journalctl -fu hdmi-frl-rebuild`. VRR is missing until that finishes and you
@@ -595,6 +699,7 @@ install.sh                  install it into /lib/modules/<kernel>/updates/
 uninstall.sh                remove it again
 hdmi-mode.sh                frl | tmds | status
 hdmi-allm.sh                disabled | dynamic | always-on | default | restore | status
+lib/native.sh               detects a kernel with native HDMI 2.1 (sourced by the scripts)
 setup-selfheal.sh           install and enable the boot-time self-heal
 patches/                    the kernel patches, git format-patch style
 selfheal/                   the self-heal scripts, their units, and the atomic keep list

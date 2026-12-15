@@ -3,6 +3,79 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.0] - 2026-12-15
+
+### Added
+
+- The package now stands down on a kernel whose stock `amdgpu` already does
+  HDMI 2.1 natively (FRL on by default, VRR over FRL, FRL retrained on hotplug,
+  ALLM sent while VRR is active). That is `7.2.10-valve1` (Preview),
+  `7.2.15-valve1` (Preview and Main), `7.3.1-valve2` and later, including 3.10.2 Preview
+  `7.3.5-valve1-1`. `lib/native.sh` decides by looking for four strings that only
+  the native module has, because the kernel version cannot tell: SteamOS 3.9.7
+  Stable (`7.2.15-valve1-nofrl-1`), 3.9.9 Beta (`7.2.15-valve1-nofrl2-1`), the
+  older 7.2 builds and the very first 3.10 Preview build `7.3.1-valve1-1` still
+  need the package. It falls back to the default `dcfeaturemask` and the release
+  name when the module cannot be read, and treats anything unclear as "needed".
+- `build.sh` exits 10 on a native kernel before it downloads, installs or creates
+  anything; `--check-kernel` prints `kernel native: ...` and exits 10. When patch
+  0001 does not apply it also checks the kernel source for the FRL mask default
+  and the FRL VRR path.
+- `setup.sh` exits 5 ("not needed") on a native kernel. A fresh install copies
+  and changes nothing. An existing install is stood down: the rebuild is stopped,
+  the units are refreshed, the self-heal runs once and the source cache can be
+  deleted. `setup.sh allm` also exits 5 there.
+- `setup.sh status` prints a `native` line. `status --json` has a new `native`
+  object (`detected`, `source`, `reason`), `module.state` can be `native` and
+  `rebuild.state` can be `not-needed`; schema stays 1 and every other key is
+  unchanged. Consumers must tolerate enum values they do not know.
+- `HDMI21_NATIVE=1|0` and the file `~/.hdmi21-force-build` override the
+  detection. `hdmi-mode.sh status` and `hdmi-allm.sh status` say when the kernel
+  is native.
+
+### Changed
+
+- On a native kernel the self-heal no longer rebuilds: it logs
+  `native HDMI 2.1 in <kernel>`, removes a leftover patched module and stops
+  before the module step. The grub drop-ins and markers are kept, so a later
+  SteamOS image without native support (a `nofrl` build) is picked up again by
+  itself. The resume unit stays installed and does nothing on a native kernel.
+- `status --json` reads `mode.running` from `/sys/module/amdgpu/parameters/dcfeaturemask`
+  when the cmdline has no mask (a native kernel has the FRL bit on by default),
+  and the README no longer names a specific consumer of the JSON.
+- The README now quotes which kernels need the package and has a "Kernel
+  support" table, kept apart from "Tested on".
+
+### Fixed
+
+- On a native kernel `build.sh` died at `git am 0001`, the self-heal downloaded
+  the source and failed again on every boot, and `setup.sh install` stopped at
+  step 1 of 5. All three now recognise the kernel and stop quietly.
+- With native detection forced off (`HDMI21_NATIVE=0` or `~/.hdmi21-force-build`)
+  a patch 0001 failure is a plain build failure; it no longer stamps the kernel
+  native and stands down.
+- A failed removal of the patched module during the stand-down exits 6 from the
+  self-heal and is reported by `setup.sh` as an error (exit 1, not 5), as is a
+  self-heal that returns 0 while the pending marker for the running kernel is
+  still there. The self-heal keeps `out/amdgpu-<kernel>.native-cleanup-pending` and
+  reruns `uninstall.sh --resume` at every boot of that kernel until it works, also
+  when the module file is already gone.
+- The native stand-down also runs in TMDS mode: `hdmi-mode.sh tmds` only removes the
+  grub drop-in and the marker, and the self-heal used to stop there without
+  removing a leftover override or finishing a pending cleanup.
+- `setup.sh uninstall` (and a plain `uninstall.sh`) now finishes a removal the stand-down
+  left half done: with the pending marker for the running kernel present it runs
+  `depmod` and the initramfs rebuild even though the module file is gone, and stops
+  with an error, keeping the units and the install, if that fails.
+- The resume unit no longer trusts a native stamp while the patched module is still
+  loaded (out-of-tree taint on amdgpu): the stamp describes the stock module on disk,
+  and until the reboot the FRL link recovery is still wanted.
+- `status --json` no longer reports `module.state` `native` while the patched
+  module is still loaded after the stand-down: it reads `patched-loaded` with the
+  new reboot reason `module_removed_still_loaded`.
+- The resume unit now gets `STATE_DIR` and honours `~/.hdmi21-force-build`
+  instead of trusting a cached native stamp.
+
 ## [1.1.1] - 2026-12-10
 
 ### Fixed

@@ -24,8 +24,9 @@
 #   --dry-run   print what would be done, change nothing, never use sudo
 #
 # Exit codes: 0 ok, 1 a step failed, 2 usage, 3 refused by a preflight check,
-# 4 declined at a prompt. The log is $HDMI21_LOG, default
-# ~/steam-machine-hdmi21-setup.log.
+# 4 declined at a prompt, 5 not needed: the kernel has native HDMI 2.1 (nothing
+# is installed; an existing install is stood down). The log is $HDMI21_LOG,
+# default ~/steam-machine-hdmi21-setup.log.
 set -euo pipefail
 
 SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -41,7 +42,10 @@ DIR_ARG=${HDMI21_DIR:-}
 LOG=${HDMI21_LOG:-$HOME/steam-machine-hdmi21-setup.log}
 VERSION=$(cat "$SELF_DIR/VERSION" 2>/dev/null || echo unknown)
 
-UNIT_PATH=/etc/systemd/system/hdmi-frl-grub.service
+# The three HDMI21_TEST_ names below are test-only; nothing sets them on a Deck.
+UNIT_PATH=${HDMI21_TEST_UNIT_PATH:-/etc/systemd/system/hdmi-frl-grub.service}
+OS_RELEASE=${HDMI21_TEST_OS_RELEASE:-/etc/os-release}
+HOME_ROOT=${HDMI21_TEST_HOME_ROOT:-/home}
 CACHE_DIR=$HOME/.cache/steam-machine-hdmi21
 MARKER_FILE=.installed-by-setup
 SB_VAR=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
@@ -52,6 +56,15 @@ selfheal/hdmi-frl-selfheal.sh selfheal/hdmi-frl-resume.sh"
 # build.sh stamps every module with the hash of the patches it was built from;
 # a module from before the stamp existed (1.0.0) was built from this set.
 LEGACY_PATCHES_SHA=2172983dbd3bae7ba2dc45ba29a25758f9bf9569780286dc547fb324c51a4aff
+
+# Native HDMI 2.1 detection (lib/native.sh). NATIVE_RC: 0 native, 1 not, 2 unknown.
+NATIVE_LIB=$SELF_DIR/lib/native.sh
+NATIVE_RC=2
+HDMI21_NATIVE_REASON=""
+if [ -r "$NATIVE_LIB" ]; then
+	# shellcheck disable=SC1090
+	. "$NATIVE_LIB"
+fi
 
 STEP=0
 KEEPALIVE_PID=""
@@ -65,7 +78,7 @@ log() { printf '[setup] %s\n' "$*"; }
 warn() { printf '[setup] WARNING: %s\n' "$*" >&2; }
 die() { printf '[setup] ERROR: %s\n' "$*" >&2; exit 1; }
 refuse() { printf '[setup] %s\n' "$*" >&2; exit 3; }
-usage() { sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 usage_error() { printf '[setup] %s (see --help)\n' "$*" >&2; exit 2; }
 run() {
 	if [ "$DRY" = 1 ]; then log "would run: $*"; else "$@"; fi
@@ -174,6 +187,31 @@ start_logging() {
 	log "kernel $(uname -r)"
 }
 
+# --- native HDMI 2.1 --------------------------------------------------------
+# Sets NATIVE_RC (0 native, 1 not native, 2 unknown) and, from lib/native.sh,
+# HDMI21_NATIVE_SOURCE and HDMI21_NATIVE_REASON. Unknown counts as "not native":
+# the package is then used as before. $1 is full or cached, $2 the out/ directory
+# that may hold the stamp. A file .hdmi21-force-build in the state directory
+# turns the check off.
+native_detect() { # mode out-dir
+	NATIVE_RC=2
+	if ! command -v hdmi21_native_detect >/dev/null 2>&1; then
+		HDMI21_NATIVE_REASON="lib/native.sh is missing"
+		return 0
+	fi
+	if [ -f "${STATE_DIR:-$HOME}/.hdmi21-force-build" ]; then export HDMI21_NATIVE=0; fi
+	NATIVE_RC=0
+	hdmi21_native_detect "$1" "$2" || NATIVE_RC=$?
+}
+
+native_summary() {
+	printf '[setup] This kernel (%s) has native HDMI 2.1: %s.\n' "$(uname -r)" "$HDMI21_NATIVE_REASON"
+	printf '[setup] steam-machine-hdmi21 is not needed on it.\n'
+	printf '[setup] Needed (the stock module lacks it): SteamOS 3.9.7 Stable 7.2.15-valve1-nofrl-1,\n'
+	printf '[setup] 3.9.9 Beta 7.2.15-valve1-nofrl2-1 and older. Not needed (native): 3.10 Preview\n'
+	printf '[setup] 7.3.1-valve2 and later, and Preview 7.2.10-valve1 and 7.2.15-valve1.\n'
+}
+
 # --- preflight ------------------------------------------------------------
 # True when out/ already holds a module for the running kernel that was built
 # from the patches in this tree, so an upgrade that only touches scripts does
@@ -194,12 +232,18 @@ module_is_current() {
 
 # 1-3: run before anything is changed; uninstall needs only these.
 preflight_basic() {
-	local pw
 	[ "$(id -u)" != 0 ] || refuse "run as deck without sudo; it asks for your password itself"
-	# shellcheck disable=SC1091
-	if [ ! -r /etc/os-release ] || ! ( . /etc/os-release; [ "${ID:-}" = steamos ] ); then
+	# shellcheck disable=SC1090,SC1091
+	if [ ! -r "$OS_RELEASE" ] || ! ( . "$OS_RELEASE"; [ "${ID:-}" = steamos ] ); then
 		refuse "this is not SteamOS (/etc/os-release ID is not steamos)"
 	fi
+}
+
+# Anything that runs sudo needs a password; a fresh install on a native kernel
+# does not, so this is separate from preflight_basic and install calls it only
+# once it knows it will use sudo.
+preflight_password() {
+	local pw
 	pw=$(passwd -S "${USER:-$(id -un)}" 2>/dev/null | awk '{print $2}') || pw=""
 	case "$pw" in
 		NP|L)
@@ -210,11 +254,17 @@ preflight_basic() {
 
 # 4-10: install only, run once the scripts are in their final place.
 preflight_install() {
-	local krel have_deps=1 have_cache=0 avail need=12 net_ok=1 reuse=0
+	local krel have_deps=1 have_cache=0 avail need=12 net_ok=1 reuse=0 chk
 	krel=$(uname -r)
 	if module_is_current; then reuse=1; need=0; fi
 
-	bash "$SELF_DIR/build.sh" --check-kernel || refuse "this kernel is not supported (see above)"
+	chk=0
+	bash "$SELF_DIR/build.sh" --check-kernel || chk=$?
+	case "$chk" in
+		0) ;;
+		10) native_detect full "$SELF_DIR/out"; native_exit ;;
+		*) refuse "this kernel is not supported (see above)" ;;
+	esac
 
 	if [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)" != Fremont ]; then
 		warn "this does not look like a Steam Machine (product_name is not Fremont)"
@@ -318,9 +368,24 @@ swap_in() { # staged-dir
 }
 
 relocate() {
-	TARGET=${DIR_ARG:-$HOME/steam-machine-hdmi21}
+	local unit_dir=""
+	TARGET=$DIR_ARG
+	if [ -z "$TARGET" ]; then
+		# No --dir: an install that already exists is upgraded where it is,
+		# not copied into the default location next to it.
+		unit_dir=$(unit_install_dir)
+		case "$unit_dir" in
+			''|*[!A-Za-z0-9._/-]*|*/../*|*/..) ;;
+			"$HOME_ROOT"/?*)
+				if [ "$unit_dir" != "$HOME/steam-machine-hdmi21" ]; then
+					TARGET=$unit_dir
+					log "existing install in $TARGET, upgrading it there (pass --dir to move it)"
+				fi ;;
+		esac
+	fi
+	[ -n "$TARGET" ] || TARGET=$HOME/steam-machine-hdmi21
 	TARGET=${TARGET%/}
-	if ! printf '%s\n' "$TARGET" | grep -qE '^/home/[A-Za-z0-9._/-]+$'; then
+	if ! printf '%s\n' "$TARGET" | grep -qE "^$HOME_ROOT/[A-Za-z0-9._/-]+\$"; then
 		refuse "install location '$TARGET' must be a path under /home using only letters, digits, . _ - and /"
 	fi
 	case "$TARGET" in
@@ -376,8 +441,15 @@ relocate() {
 }
 
 # --- shared ---------------------------------------------------------------
+# The directory the installed unit runs, empty when there is no unit.
+unit_install_dir() {
+	local d
+	d=$(sed -n 's/^Environment=HDMI_FRL_REPO=//p' "$UNIT_PATH" 2>/dev/null | head -1 || true)
+	printf '%s\n' "${d%/}"
+}
+
 resolve_install_dir() {
-	INSTALL_DIR=$(sed -n 's/^Environment=HDMI_FRL_REPO=//p' "$UNIT_PATH" 2>/dev/null | head -1 || true)
+	INSTALL_DIR=$(unit_install_dir)
 	[ -n "$INSTALL_DIR" ] || INSTALL_DIR=${DIR_ARG:-$HOME/steam-machine-hdmi21}
 	INSTALL_DIR=${INSTALL_DIR%/}
 }
@@ -396,9 +468,89 @@ offer_reboot() { # what the reboot is for
 }
 
 # A dry run shows the script's own --dry-run output instead of running sudo.
-dry_forward() { # script
-	log "would run: sudo bash $SELF_DIR/$1 --dry-run"
-	bash "$SELF_DIR/$1" --dry-run || log "(dry run of $1 is not possible yet, rc=$?)"
+# $2, when given, is the install dir passed on as HDMI_FRL_REPO like the real run does.
+dry_forward() { # script [repo]
+	if [ -n "${2:-}" ]; then
+		log "would run: sudo env HDMI_FRL_REPO=$2 bash $SELF_DIR/$1 --dry-run"
+		env HDMI_FRL_REPO="$2" bash "$SELF_DIR/$1" --dry-run || log "(dry run of $1 is not possible yet, rc=$?)"
+	else
+		log "would run: sudo bash $SELF_DIR/$1 --dry-run"
+		bash "$SELF_DIR/$1" --dry-run || log "(dry run of $1 is not possible yet, rc=$?)"
+	fi
+}
+
+# --- native stand-down ----------------------------------------------------
+# A native kernel with the package already installed: the self-heal stops
+# rebuilding the module, removes a leftover override and keeps the grub drop-ins
+# and markers, so going back to a nofrl image needs nothing from the user.
+do_standdown() {
+	local ov v sh_rc
+	resolve_install_dir
+	log "native HDMI 2.1: $HDMI21_NATIVE_REASON"
+	log "the package is not needed on kernel $(uname -r); standing the install in $INSTALL_DIR down"
+	start_keepalive
+
+	STEP=1; log "step 1/3: stop a running rebuild"
+	if systemctl is-active -q hdmi-frl-rebuild 2>/dev/null; then
+		run sudo systemctl stop hdmi-frl-rebuild
+	else
+		log "no rebuild running"
+	fi
+
+	STEP=2; log "step 2/3: refresh the self-heal units"
+	if [ "$DRY" = 1 ]; then dry_forward setup-selfheal.sh; else sudo bash "$SELF_DIR/setup-selfheal.sh"; fi
+
+	STEP=3; log "step 3/3: run the self-heal once (drops a leftover patched module)"
+	# sudo resets the environment, and the self-heal decides "native" on its own:
+	# hand it the same overrides this process decided with, or the two disagree.
+	ov=()
+	for v in HDMI21_NATIVE HDMI21_TEST_MODROOT HDMI21_TEST_NATIVE_MARKERS \
+		HDMI_FRL_TEST_CMDLINE HDMI_FRL_TEST_MODPARAM HDMI_FRL_TEST_GRUBD; do
+		if [ -n "${!v:-}" ]; then ov+=("$v=${!v}"); fi
+	done
+	sh_rc=0
+	run sudo env HDMI_FRL_REPO="$SELF_DIR" STATE_DIR="$HOME" ${ov[@]+"${ov[@]}"} \
+		sh "$SELF_DIR/selfheal/hdmi-frl-selfheal.sh" || sh_rc=$?
+	if [ "$sh_rc" != 0 ]; then
+		# 6: the self-heal could not remove the patched amdgpu override. This is
+		# a failure, not "not needed": the override or the initramfs may still be
+		# the patched one. The self-heal keeps a marker and retries at every boot.
+		if [ "$sh_rc" = 6 ]; then
+			printf '[setup] ERROR: the patched amdgpu override could not be removed (see the output above).\n' >&2
+			printf '[setup] The self-heal retries at every boot; to retry now run: sudo bash %s/uninstall.sh --resume\n' "$SELF_DIR" >&2
+		else
+			printf '[setup] ERROR: the self-heal run failed (exit %s, see the output above).\n' "$sh_rc" >&2
+		fi
+		STEP=0
+		exit 1
+	fi
+	# the self-heal removes its marker when uninstall.sh worked; one still there
+	# means the initramfs may be the patched one
+	if [ "$DRY" = 0 ] && [ -e "$SELF_DIR/out/amdgpu-$(uname -r).native-cleanup-pending" ]; then
+		printf '[setup] ERROR: the removal of the patched amdgpu override is not finished (%s/out/amdgpu-%s.native-cleanup-pending is still there).\n' "$SELF_DIR" "$(uname -r)" >&2
+		printf '[setup] To retry now run: sudo bash %s/uninstall.sh --resume\n' "$SELF_DIR" >&2
+		STEP=0
+		exit 1
+	fi
+	STEP=0
+
+	if [ -d "$CACHE_DIR" ] && ask "Delete the source cache $CACHE_DIR (about 7 GB, only a build needs it)?" n; then
+		run sudo rm -rf "$CACHE_DIR"
+	fi
+	log "the self-heal units stay installed and do nothing on a native kernel; the grub"
+	log "drop-in and marker stay too, so a kernel without native support is picked up again"
+	log "to remove everything: bash $SELF_DIR/setup.sh uninstall"
+	exit 5
+}
+
+# Called once the install location is final (after relocate).
+native_exit() {
+	if [ -e "$UNIT_PATH" ]; then
+		do_standdown
+	fi
+	native_summary
+	STEP=0
+	exit 5
 }
 
 # --- install --------------------------------------------------------------
@@ -425,6 +577,7 @@ verify_install() {
 }
 
 do_install() {
+	local build_rc
 	log "first run downloads about 3.4 GB of kernel source, extracting it takes a few"
 	log "minutes, and the build takes about 2-4 minutes"
 	ask "Proceed with the install?" y || exit 4
@@ -435,7 +588,15 @@ do_install() {
 		log "out/ already holds a module for $(uname -r) built from these patches, not rebuilding"
 		log "(HDMI21_REBUILD=1 forces a rebuild)"
 	else
-		run bash "$SELF_DIR/build.sh"
+		build_rc=0
+		run bash "$SELF_DIR/build.sh" || build_rc=$?
+		if [ "$build_rc" = 10 ]; then
+			native_detect full "$SELF_DIR/out"
+			[ -n "$HDMI21_NATIVE_REASON" ] || HDMI21_NATIVE_REASON="build.sh found native HDMI 2.1"
+			STEP=0
+			native_exit
+		fi
+		[ "$build_rc" = 0 ] || exit "$build_rc"
 	fi
 
 	STEP=2; log "step 2/5: install the module"
@@ -482,7 +643,10 @@ do_uninstall() {
 	run sudo sh "$SELF_DIR/hdmi-allm.sh" default
 
 	STEP=3; log "step 3/4: remove the patched module"
-	if [ "$DRY" = 1 ]; then dry_forward uninstall.sh; else sudo bash "$SELF_DIR/uninstall.sh"; fi
+	# uninstall.sh also finishes a removal the native stand-down left half done
+	# (its marker is in the install the unit points at). If it fails the script
+	# stops here: the units and the install stay so the retry still works.
+	if [ "$DRY" = 1 ]; then dry_forward uninstall.sh "$INSTALL_DIR"; else sudo env HDMI_FRL_REPO="$INSTALL_DIR" bash "$SELF_DIR/uninstall.sh"; fi
 
 	STEP=4; log "step 4/4: remove the self-heal units"
 	if [ "$DRY" = 1 ]; then dry_forward setup-selfheal.sh; else sudo bash "$SELF_DIR/setup-selfheal.sh" --remove; fi
@@ -511,6 +675,12 @@ do_uninstall() {
 do_allm() {
 	local k
 	k=$(uname -r)
+	native_detect full "$SELF_DIR/out"
+	if [ "$NATIVE_RC" = 0 ]; then
+		printf '[setup] the native kernel ignores amdgpu.hdmi_allm_default; it sends ALLM itself while VRR is active\n' >&2
+		STEP=0
+		exit 5
+	fi
 	if [ "$DRY" = 0 ] && [ ! -f "/lib/modules/$k/updates/amdgpu.ko.zst" ]; then
 		warn "the patched amdgpu module is not installed for $k; the setting is stored and used once it is"
 	fi
@@ -522,21 +692,42 @@ do_allm() {
 }
 
 # --- status ---------------------------------------------------------------
+# The patched module loaded at boot (out-of-tree taint) while its override file
+# is gone: the native stand-down removed it, the stock module loads after a reboot.
+loaded_override_orphan() { # kernel
+	[ ! -f "/lib/modules/$1/updates/amdgpu.ko.zst" ] || return 1
+	case "$(cat "$JSON_MODSYS/taint" 2>/dev/null || true)" in *O*) return 0 ;; esac
+	return 1
+}
+
 do_status() {
-	local k vm unit
+	local k vm unit nv
 	k=$(uname -r)
 	resolve_install_dir
 	echo "version     $VERSION"
 	echo "install dir $INSTALL_DIR"
 	echo "kernel      $k"
+	native_detect full "$INSTALL_DIR/out"
+	if [ "$NATIVE_RC" = 0 ]; then
+		nv=1
+		echo "native      yes: $HDMI21_NATIVE_REASON"
+		if loaded_override_orphan "$k"; then
+			echo "module      the patched amdgpu override was removed but is still loaded; reboot to load the stock native module"
+		fi
+	else
+		nv=0
+		echo "native      no"
+	fi
 	if [ -f "$INSTALL_DIR/out/amdgpu-$k.ko.zst.vermagic" ]; then
 		vm=$(cat "$INSTALL_DIR/out/amdgpu-$k.ko.zst.vermagic")
 		echo "built       $vm"
 	else
 		echo "built       no module for this kernel in $INSTALL_DIR/out"
 	fi
-	sh "$SELF_DIR/hdmi-mode.sh" status || true
-	sh "$SELF_DIR/hdmi-allm.sh" status || true
+	# The helpers detect on their own (cached: a stamp or the release name only),
+	# which can disagree with the full detection above; give them its verdict.
+	env HDMI21_NATIVE="$nv" sh "$SELF_DIR/hdmi-mode.sh" status || true
+	env HDMI21_NATIVE="$nv" sh "$SELF_DIR/hdmi-allm.sh" status || true
 	for unit in hdmi-frl-grub hdmi-frl-resume hdmi-frl-rebuild; do
 		printf '%-18s enabled=%s active=%s\n' "$unit" \
 			"$(systemctl is-enabled "$unit" 2>/dev/null || true)" \
@@ -564,7 +755,9 @@ REBUILD_UNIT=${HDMI21_REBUILD_UNIT:-hdmi-frl-rebuild}
 JSON_SYSFS=${HDMI_FRL_TEST_SYSFS:-/sys/class/drm}
 JSON_DEBUGFS=${HDMI_FRL_TEST_DEBUGFS:-/sys/kernel/debug/dri}
 JSON_MODPARAM=${HDMI_FRL_TEST_MODPARAM:-/sys/module/amdgpu/parameters}
+JSON_MODSYS=${HDMI_FRL_TEST_MODSYS:-/sys/module/amdgpu}
 JSON_GRUBD=${HDMI_FRL_TEST_GRUBD:-/etc/default/grub.d}
+JSON_CMDLINE=${HDMI_FRL_TEST_CMDLINE:-/proc/cmdline}
 # What amdgpu.hdmi_allm_default is when nothing sets it: 2, Always On, as
 # patches/0003-amdgpu-dm-hdmi-allm-default.patch compiles it in. Keep in step.
 ALLM_MODULE_DEFAULT=2
@@ -900,6 +1093,7 @@ do_status_json() {
 	local u_grub u_resume u_rebuild a_grub a_rebuild
 	local src rb_state=idle rb_h="" rb_l="" grubj jout
 	local reasons="" reason_txt="" reboot_needed=0 sep
+	local nat=0 n_src="" n_reason="" n_rc mp_mask m_stale=0
 
 	k=$(uname -r 2>/dev/null || true)
 	now=$(date +%s 2>/dev/null || true)
@@ -914,6 +1108,18 @@ do_status_json() {
 	install_dir=${install_dir%/}
 	state_dir=$(resolve_state_dir "$install_dir")
 
+	# native HDMI 2.1: a stamp or the release name only (cached detection), so
+	# this stays fast and writes nothing; the self-heal writes the stamp
+	if [ ! -f "$state_dir/.hdmi21-force-build" ] && command -v hdmi21_native_detect >/dev/null 2>&1; then
+		n_rc=0
+		hdmi21_native_detect cached "$install_dir/out" || n_rc=$?
+		if [ "$n_rc" = 0 ]; then
+			nat=1
+			n_src=$HDMI21_NATIVE_SOURCE
+			n_reason=$HDMI21_NATIVE_REASON
+		fi
+	fi
+
 	# build output for this kernel
 	zst=$install_dir/out/amdgpu-$k.ko.zst
 	[ -f "$zst" ] && bmod=1
@@ -925,12 +1131,19 @@ do_status_json() {
 	[ "$bmod" = 1 ] && [ -n "$k" ] && [ "${bvm%% *}" = "$k" ] && bmatch=1
 
 	# link mode: running (cmdline), configured (marker), grub drop-in
-	cmdline=$(cat /proc/cmdline 2>/dev/null || true)
+	cmdline=$(cat "$JSON_CMDLINE" 2>/dev/null || true)
 	mask=$({ printf '%s\n' "$cmdline" | tr -s '[:space:]' '\n' | sed -n 's/^amdgpu\.dcfeaturemask=//p' | tail -1; } || true)
 	running=TMDS
-	if [ -n "$mask" ] && frl_mask_has "$mask"; then running=FRL; fi
+	if [ -n "$mask" ]; then
+		if frl_mask_has "$mask"; then running=FRL; fi
+	elif [ -r "$JSON_MODPARAM/dcfeaturemask" ]; then
+		# no mask on the cmdline: the module's own default decides (a native
+		# kernel has the FRL bit on by default)
+		mp_mask=$(tr -d '[:space:]' < "$JSON_MODPARAM/dcfeaturemask" 2>/dev/null || true)
+		if [[ $mp_mask =~ ^[0-9]+$ ]] && frl_mask_has "$mp_mask"; then running=FRL; fi
+	fi
 	marker=0; [ -f "$state_dir/.hdmi-frl-enabled" ] && marker=1
-	dropin=0; [ -f /etc/default/grub.d/hdmi-frl.cfg ] && dropin=1
+	dropin=0; [ -f "$JSON_GRUBD/hdmi-frl.cfg" ] && dropin=1
 	configured=TMDS; [ "$marker" = 1 ] && configured=FRL
 	consistent=0; [ "$marker" = "$dropin" ] && consistent=1
 
@@ -945,8 +1158,8 @@ do_status_json() {
 		case "$fn" in */updates/amdgpu.ko*) m_res=1 ;; esac
 	fi
 	[ "$m_inst" = 1 ] && [ -n "$k" ] && [ "${m_vm%% *}" = "$k" ] && m_match=1
-	[ -d /sys/module/amdgpu ] && m_loaded=1
-	case "$(cat /sys/module/amdgpu/taint 2>/dev/null || true)" in *O*) m_taint=1 ;; esac
+	[ -d "$JSON_MODSYS" ] && m_loaded=1
+	case "$(cat "$JSON_MODSYS/taint" 2>/dev/null || true)" in *O*) m_taint=1 ;; esac
 	if [ "$m_inst" = 1 ]; then
 		btime=$({ awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null; } || true)
 		mt=$(stat -c %Y "$upd" 2>/dev/null || true)
@@ -955,7 +1168,7 @@ do_status_json() {
 			*) [ -n "$btime" ] && [ -n "$mt" ] && [ "$mt" -ge "$btime" ] && m_after=1 ;;
 		esac
 		if [ "$m_loaded" = 1 ] && command -v modinfo >/dev/null 2>&1; then
-			ls=$(cat /sys/module/amdgpu/srcversion 2>/dev/null || true)
+			ls=$(cat "$JSON_MODSYS/srcversion" 2>/dev/null || true)
 			fs=$({ modinfo -F srcversion "$upd" 2>/dev/null | head -1; } || true)
 			if [ -n "$ls" ] && [ -n "$fs" ]; then
 				if [ "$ls" = "$fs" ]; then m_srcmatch=1; else m_srcmatch=0; fi
@@ -965,6 +1178,15 @@ do_status_json() {
 			m_state=patched-loaded
 		else
 			m_state="installed-needs-reboot"
+		fi
+	elif [ "$nat" = 1 ]; then
+		m_state=native
+		# The stand-down removed the override, but the module loaded at boot is
+		# still the patched one (out-of-tree taint) until the next reboot: this
+		# is not native yet.
+		if [ "$m_loaded" = 1 ] && [ "$m_taint" = 1 ]; then
+			m_state=patched-loaded
+			m_stale=1
 		fi
 	fi
 
@@ -1116,7 +1338,9 @@ do_status_json() {
 	case "$src_active" in
 		active|activating|reloading) rb_state=running ;;
 		*)
-			if [ -z "$rb_h" ]; then
+			if [ "$nat" = 1 ]; then
+				rb_state=not-needed
+			elif [ -z "$rb_h" ]; then
 				rb_state=idle
 			elif [[ $rb_h == *"rebuild complete"* ]] && [ "$m_inst" = 1 ] && [ "$m_match" = 1 ]; then
 				rb_state=succeeded-needs-reboot
@@ -1140,11 +1364,15 @@ do_status_json() {
 		reasons="${reasons}${sep}\"module_installed_not_loaded\""; sep=","
 		reason_txt="${reason_txt:+$reason_txt; }the patched amdgpu module is installed but not loaded"
 	fi
+	if [ "$m_stale" = 1 ]; then
+		reasons="${reasons}${sep}\"module_removed_still_loaded\""; sep=","
+		reason_txt="${reason_txt:+$reason_txt; }the patched amdgpu module was removed but is still loaded, the stock native module loads at the next boot"
+	fi
 	if [ "$rb_state" = succeeded-needs-reboot ]; then
 		reasons="${reasons}${sep}\"rebuild_succeeded\""; sep=","
 		reason_txt="${reason_txt:+$reason_txt; }the patched amdgpu module was rebuilt for this kernel"
 	fi
-	if [ "$running" != "$configured" ]; then
+	if [ "$running" != "$configured" ] && [ "$nat" = 0 ]; then
 		reasons="${reasons}${sep}\"mode_configured_differs\""; sep=","
 		reason_txt="${reason_txt:+$reason_txt; }the next boot is set to $configured but $running is running"
 	fi
@@ -1171,6 +1399,7 @@ do_status_json() {
 	local J
 	J="{\"schema\":1,\"version\":$(json_str "$VERSION"),\"generated_at\":$(json_int_or_null "$now"),\"boot_id\":$(json_nstr "$boot_id"),\"as_root\":$(json_bool "$as_root")"
 	J="$J,\"install_dir\":$(json_str "$install_dir"),\"state_dir\":$(json_str "$state_dir"),\"installed\":$(json_bool "$installed"),\"kernel\":$(json_str "$k")"
+	J="$J,\"native\":{\"detected\":$(json_bool "$nat"),\"source\":$(json_nstr "$n_src"),\"reason\":$(json_nstr "$n_reason")}"
 	J="$J,\"build\":{\"module\":$(json_bool "$bmod"),\"vermagic\":$(json_nstr "$bvm"),\"matches_kernel\":$(json_bool "$bmatch")}"
 	J="$J,\"mode\":{\"running\":\"$running\",\"cmdline_mask\":$(json_nstr "$mask"),\"configured\":\"$configured\",\"marker\":$(json_bool "$marker"),\"dropin\":$(json_bool "$dropin"),\"consistent\":$(json_bool "$consistent")}"
 	J="$J,\"module\":{\"installed\":$(json_bool "$m_inst"),\"installed_vermagic\":$(json_nstr "$m_vm"),\"installed_matches_kernel\":$(json_bool "$m_match"),\"resolves_to_updates\":$(json_bool "$m_res"),\"loaded\":$(json_bool "$m_loaded"),\"taint_o\":$(json_bool "$m_taint"),\"srcversion_match\":$(json_tri "$m_srcmatch"),\"installed_after_boot\":$(json_bool "$m_after"),\"state\":\"$m_state\"}"
@@ -1191,17 +1420,28 @@ case "$CMD" in
 	status) if [ "$JSON" = 1 ]; then do_status_json; else do_status; fi ;;
 	allm)
 		preflight_basic
+		preflight_password
 		start_logging
 		do_allm ;;
 	uninstall)
 		preflight_basic
+		preflight_password
 		start_logging
 		do_uninstall ;;
 	install)
 		preflight_basic
+		# Before anything is copied, asked or refused: on a native kernel a fresh
+		# install is simply not needed. An existing one is stood down below.
+		native_detect full "$SELF_DIR/out"
+		if [ "$NATIVE_RC" = 0 ] && [ ! -e "$UNIT_PATH" ]; then
+			native_summary
+			exit 5
+		fi
+		preflight_password
 		if [ "${HDMI21_RELOCATED:-0}" != 1 ]; then relocate; fi
 		start_logging
 		normalise_modes "$SELF_DIR"
+		if [ "$NATIVE_RC" = 0 ]; then native_exit; fi
 		preflight_install
 		do_install ;;
 esac
