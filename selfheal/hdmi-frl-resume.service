@@ -5,6 +5,7 @@ ConditionPathExists=/home/deck/steam-machine-hdmi21/selfheal/hdmi-frl-resume.sh
 
 [Service]
 Type=oneshot
+Environment=STATE_DIR=/home/deck
 ExecStart=/home/deck/steam-machine-hdmi21/selfheal/hdmi-frl-resume.sh
 
 [Install]

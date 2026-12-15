@@ -207,8 +207,9 @@ expect "every log line starts with 'hdmi-frl: '" 0 "$bad_lines"
 echo 'quiet amdgpu.dcfeaturemask=0x402' > "$T/cmdline.mask"
 resume() { # release ; sets OUT and RC
 	RC=0
+	# shellcheck disable=SC2086 # STUB_ENV is one VAR=value word or empty
 	OUT=$(env STUB_UNAME="$1" PATH="$T/bin:$PATH" HDMI_FRL_REPO="$R" HDMI_FRL_TEST_CMDLINE="$T/cmdline.mask" \
-		HDMI_FRL_TEST_SYSFS="$T/empty" HDMI_FRL_TEST_DEBUGFS="$T/empty" \
+		HDMI_FRL_TEST_SYSFS="$T/empty" HDMI_FRL_TEST_DEBUGFS="$T/empty" ${STUB_ENV:-} \
 		bash "$R/selfheal/hdmi-frl-resume.sh" "${@:2}" 2>&1) || RC=$?
 }
 reset
@@ -216,7 +217,18 @@ mkdir -p "$R/out"; printf 'module\nx\n' > "$R/out/amdgpu-$N73.native"
 resume "$N73"
 expect "resume, native by stamp: exits 0" 0 "$RC"
 expect_in "resume, native by stamp: says so" "native HDMI 2.1 kernel $N73, nothing to do" "$OUT"
+# .hdmi21-force-build in the state directory beats the stamp, as for the boot unit
+touch "$S/.hdmi21-force-build"
+STUB_ENV="STATE_DIR=$S" resume "$N73"
+case "$OUT" in *"native HDMI 2.1 kernel"*) bad "resume stood down with .hdmi21-force-build: $OUT" ;; *) ok "resume, force-build and a stamp: carries on" ;; esac
+rm -f "$S/.hdmi21-force-build"
+STUB_ENV="STATE_DIR=$S" resume "$N73"
+expect_in "resume, STATE_DIR set and no force-build: native by stamp" "native HDMI 2.1 kernel $N73, nothing to do" "$OUT"
 rm -rf "$R/out"
+
+# the resume unit gets the state directory, like the boot unit, on every (re)install
+SU=$(STATE_DIR=/home/someone bash "$ROOT/setup-selfheal.sh" --dry-run 2>&1)
+expect_in "setup-selfheal.sh: the resume unit carries STATE_DIR" "Environment=STATE_DIR=/home/someone" "${SU#*hdmi-frl-resume.service:}"
 resume "$N73"
 expect "resume, not native: exits 0" 0 "$RC"
 case "$OUT" in *"native HDMI 2.1 kernel"*) bad "resume stood down without a stamp: $OUT" ;; *) ok "resume, not native: carries on (cached detection never decompresses)" ;; esac
