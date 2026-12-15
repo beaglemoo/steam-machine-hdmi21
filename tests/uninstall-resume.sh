@@ -10,10 +10,13 @@
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-UNINSTALL=$HERE/../uninstall.sh
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/modroot"
+# a copy in a fake checkout: the script looks for its pending-cleanup marker in
+# out/ next to itself
+mkdir -p "$T/bin" "$T/modroot" "$T/repo/out"
+cp "$HERE/../uninstall.sh" "$T/repo/"
+UNINSTALL=$T/repo/uninstall.sh
 
 REL=7.3.5-valve1-1-neptune-73-gb34e3e1d99a9
 cat > "$T/bin/uname" <<STUB
@@ -22,8 +25,10 @@ case "\$1" in -r) echo $REL ;; *) exec /usr/bin/uname "\$@" ;; esac
 STUB
 printf '#!/bin/sh\necho 0\n' > "$T/bin/id"
 for c in steamos-readonly depmod mkinitcpio; do
+	# $T/mkinitcpio.rc, when present, is the exit code of mkinitcpio
 	printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$c" "$T" > "$T/bin/$c"
 done
+printf 'exit $(cat "%s/mkinitcpio.rc" 2>/dev/null || echo 0)\n' "$T" >> "$T/bin/mkinitcpio"
 # GNU rmdir --ignore-fail-on-non-empty (the BSD rmdir on macOS has no such flag)
 cat > "$T/bin/rmdir" <<'STUB'
 #!/bin/sh
@@ -44,7 +49,8 @@ called() { grep -c "^$1" "$T/calls" 2>/dev/null || true; }
 run() { # args... : sets RC
 	RC=0
 	: > "$T/calls"
-	env PATH="$T/bin:$PATH" HDMI21_TEST_MODROOT="$T/modroot" bash "$UNINSTALL" "$@" > "$T/out" 2>&1 || RC=$?
+	# shellcheck disable=SC2086 # RUN_ENV is a few VAR=value words or empty
+	env PATH="$T/bin:$PATH" HDMI21_TEST_MODROOT="$T/modroot" ${RUN_ENV:-} bash "$UNINSTALL" "$@" > "$T/out" 2>&1 || RC=$?
 }
 UPD=$T/modroot/$REL/updates
 
@@ -74,6 +80,43 @@ expect "file present, plain run: mkinitcpio runs" 1 "$(called mkinitcpio)"
 rm -rf "$T/modroot"; mkdir -p "$T/modroot/$REL"
 run --resume
 expect "no updates directory, --resume: exits 0" 0 "$RC"
+
+# a stand-down that deleted the module but did not finish leaves the marker; a
+# later plain run (setup.sh uninstall) must finish the job, not return early
+MARK=$T/repo/out/amdgpu-$REL.native-cleanup-pending
+rm -rf "$T/modroot"; mkdir -p "$T/modroot/$REL"
+: > "$MARK"
+run
+expect "pending marker, file gone, plain run: exits 0" 0 "$RC"
+expect "pending marker, file gone, plain run: depmod runs" 1 "$(called depmod)"
+expect "pending marker, file gone, plain run: mkinitcpio runs" 1 "$(called mkinitcpio)"
+expect "pending marker, file gone, plain run: the marker is removed" no "$([ -e "$MARK" ] && echo yes || echo no)"
+
+: > "$MARK"
+echo 1 > "$T/mkinitcpio.rc"
+run
+expect "pending marker, mkinitcpio fails: exits non-zero" 1 "$RC"
+expect "pending marker, mkinitcpio fails: the marker stays" yes "$([ -e "$MARK" ] && echo yes || echo no)"
+rm -f "$T/mkinitcpio.rc"
+
+run --dry-run
+expect "pending marker, dry run: the marker stays" yes "$([ -e "$MARK" ] && echo yes || echo no)"
+expect "pending marker, dry run: nothing is run" 0 "$(called mkinitcpio)"
+
+# the marker belongs to one kernel
+rm -f "$MARK"; : > "$T/repo/out/amdgpu-6.1.0-other.native-cleanup-pending"
+run
+expect "marker of another kernel: plain run does nothing" 0 "$(called mkinitcpio)"
+expect "marker of another kernel: it stays" yes "$([ -e "$T/repo/out/amdgpu-6.1.0-other.native-cleanup-pending" ] && echo yes || echo no)"
+rm -f "$T/repo/out/amdgpu-6.1.0-other.native-cleanup-pending"
+
+# HDMI_FRL_REPO says where the install is when setup.sh runs from a download
+mkdir -p "$T/install/out"
+: > "$T/install/out/amdgpu-$REL.native-cleanup-pending"
+RUN_ENV="HDMI_FRL_REPO=$T/install" run
+RUN_ENV=''
+expect "marker in HDMI_FRL_REPO: mkinitcpio runs" 1 "$(called mkinitcpio)"
+expect "marker in HDMI_FRL_REPO: the marker is removed" no "$([ -e "$T/install/out/amdgpu-$REL.native-cleanup-pending" ] && echo yes || echo no)"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -61,6 +61,10 @@ All notable changes to this project are documented here. The format follows
 - The native stand-down also runs in TMDS mode: `hdmi-mode.sh tmds` only removes the
   grub drop-in and the marker, and the self-heal used to stop there without
   removing a leftover override or finishing a pending cleanup.
+- `setup.sh uninstall` (and a plain `uninstall.sh`) now finishes a removal the stand-down
+  left half done: with the pending marker for the running kernel present it runs
+  `depmod` and the initramfs rebuild even though the module file is gone, and stops
+  with an error, keeping the units and the install, if that fails.
 - `status --json` no longer reports `module.state` `native` while the patched
   module is still loaded after the stand-down: it reads `patched-loaded` with the
   new reboot reason `module_removed_still_loaded`.

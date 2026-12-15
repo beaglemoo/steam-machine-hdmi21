@@ -629,7 +629,10 @@ do_uninstall() {
 	run sudo sh "$SELF_DIR/hdmi-allm.sh" default
 
 	STEP=3; log "step 3/4: remove the patched module"
-	if [ "$DRY" = 1 ]; then dry_forward uninstall.sh; else sudo bash "$SELF_DIR/uninstall.sh"; fi
+	# uninstall.sh also finishes a removal the native stand-down left half done
+	# (its marker is in the install the unit points at). If it fails the script
+	# stops here: the units and the install stay so the retry still works.
+	if [ "$DRY" = 1 ]; then dry_forward uninstall.sh; else sudo env HDMI_FRL_REPO="$INSTALL_DIR" bash "$SELF_DIR/uninstall.sh"; fi
 
 	STEP=4; log "step 4/4: remove the self-heal units"
 	if [ "$DRY" = 1 ]; then dry_forward setup-selfheal.sh; else sudo bash "$SELF_DIR/setup-selfheal.sh" --remove; fi

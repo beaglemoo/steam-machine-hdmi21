@@ -171,6 +171,30 @@ SETUP_ENV='' run_setup install --yes
 expect "the retry works: exits 5" 5 "$RC"
 expect "the retry works: the marker is removed" no "$(exists "$H/steam-machine-hdmi21/out/amdgpu-$N73.native-cleanup-pending")"
 
+# --- setup.sh uninstall finishes a half done stand-down ----------------------------
+# uninstall.sh has to look in the install the unit points at (that is where the
+# self-heal keeps its marker), which need not be the directory setup.sh runs from.
+# If it fails, the units and the install stay so the retry still works.
+# the real hdmi-mode.sh and hdmi-allm.sh want root, which the sudo shim is not
+mkdir -p "$T/real"; cp "$SRC/hdmi-mode.sh" "$SRC/hdmi-allm.sh" "$T/real/"
+for s in hdmi-mode hdmi-allm; do printf '#!/bin/sh\nexit 0\n' > "$SRC/$s.sh"; done
+reset "$N73"
+mkinstall "$H/steam-machine-hdmi21"
+SETUP_ENV='' run_setup uninstall --yes --no-reboot
+expect "uninstall: exits 0" 0 "$RC"
+expect "uninstall: uninstall.sh is told where the install is" 1 \
+	"$(called "sudo env HDMI_FRL_REPO=$H/steam-machine-hdmi21 bash $SRC/uninstall.sh")"
+expect "uninstall: the units are removed" 1 "$(called "sudo bash $SRC/setup-selfheal.sh --remove")"
+reset "$N73"
+mkinstall "$H/steam-machine-hdmi21"
+echo 1 > "$T/uninstall.rc"
+SETUP_ENV='' run_setup uninstall --yes --no-reboot
+expect "uninstall, uninstall.sh fails: exits non-zero" 1 "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+expect "uninstall, uninstall.sh fails: the units are not removed" 0 "$(called "sudo bash $SRC/setup-selfheal.sh --remove")"
+expect "uninstall, uninstall.sh fails: the install stays" yes "$(exists "$H/steam-machine-hdmi21/out")"
+rm -f "$T/uninstall.rc"
+cp "$T/real/hdmi-mode.sh" "$T/real/hdmi-allm.sh" "$SRC/"
+
 # --- an install made with --dir is found again without --dir -----------------
 # The unit's HDMI_FRL_REPO says where the install is; running the one-liner again
 # without --dir must upgrade (or stand down) that copy, not make a second one in
