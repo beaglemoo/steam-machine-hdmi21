@@ -518,6 +518,14 @@ do_standdown() {
 		STEP=0
 		exit 1
 	fi
+	# the self-heal removes its marker when uninstall.sh worked; one still there
+	# means the initramfs may be the patched one
+	if [ "$DRY" = 0 ] && [ -e "$SELF_DIR/out/amdgpu-$(uname -r).native-cleanup-pending" ]; then
+		printf '[setup] ERROR: the removal of the patched amdgpu override is not finished (%s/out/amdgpu-%s.native-cleanup-pending is still there).\n' "$SELF_DIR" "$(uname -r)" >&2
+		printf '[setup] To retry now run: sudo bash %s/uninstall.sh --resume\n' "$SELF_DIR" >&2
+		STEP=0
+		exit 1
+	fi
 	STEP=0
 
 	if [ -d "$CACHE_DIR" ] && ask "Delete the source cache $CACHE_DIR (about 7 GB, only a build needs it)?" n; then

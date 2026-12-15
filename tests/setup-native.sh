@@ -171,6 +171,33 @@ SETUP_ENV='' run_setup install --yes
 expect "the retry works: exits 5" 5 "$RC"
 expect "the retry works: the marker is removed" no "$(exists "$H/steam-machine-hdmi21/out/amdgpu-$N73.native-cleanup-pending")"
 
+# a self-heal that exits 0 but leaves the pending marker for this kernel has not
+# finished the removal either: not "not needed"
+mkdir -p "$T/real"; cp "$SRC/selfheal/hdmi-frl-selfheal.sh" "$T/real/"
+cat > "$SRC/selfheal/hdmi-frl-selfheal.sh" <<'STUB'
+#!/bin/sh
+mkdir -p "$HDMI_FRL_REPO/out"
+: > "$HDMI_FRL_REPO/out/amdgpu-$(uname -r).native-cleanup-pending"
+exit 0
+STUB
+reset "$N73"; mkmod "$N73" 4
+mkinstall "$H/steam-machine-hdmi21"
+SETUP_ENV='' run_setup install --yes
+expect "self-heal leaves the marker: exits 1, not 5" 1 "$RC"
+expect_in "self-heal leaves the marker: says the removal is not finished" "not finished" "$OUT"
+# another kernel's marker is not this kernel's problem
+cat > "$SRC/selfheal/hdmi-frl-selfheal.sh" <<'STUB'
+#!/bin/sh
+mkdir -p "$HDMI_FRL_REPO/out"
+: > "$HDMI_FRL_REPO/out/amdgpu-6.1.0-other.native-cleanup-pending"
+exit 0
+STUB
+reset "$N73"; mkmod "$N73" 4
+mkinstall "$H/steam-machine-hdmi21"
+SETUP_ENV='' run_setup install --yes
+expect "self-heal leaves another kernel's marker: still exits 5" 5 "$RC"
+cp "$T/real/hdmi-frl-selfheal.sh" "$SRC/selfheal/"
+
 # --- setup.sh uninstall finishes a half done stand-down ----------------------------
 # uninstall.sh has to look in the install the unit points at (that is where the
 # self-heal keeps its marker), which need not be the directory setup.sh runs from.
