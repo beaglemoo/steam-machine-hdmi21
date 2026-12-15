@@ -200,6 +200,17 @@ expect "HDMI21_NATIVE=1 forces native with no module" "0 override" "$(detect "$N
 mkmod "$N73" .zst 4
 expect "HDMI21_NATIVE=0 beats a native module" "1 override" "$(detect "$N73" full HDMI21_NATIVE=0 | sed 's/|.*//')"
 
+# --- the loaded module -----------------------------------------------------
+mkdir -p "$T/modsys-patched" "$T/modsys-stock"
+printf 'O\n' > "$T/modsys-patched/taint"
+: > "$T/modsys-stock/taint"
+loaded() { # modsys dir
+	if env HDMI_FRL_TEST_MODSYS="$1" sh -c '. "$1"; hdmi21_patched_loaded' _ "$LIB"; then echo yes; else echo no; fi
+}
+expect "patched_loaded: out-of-tree taint" yes "$(loaded "$T/modsys-patched")"
+expect "patched_loaded: untainted stock module" no "$(loaded "$T/modsys-stock")"
+expect "patched_loaded: amdgpu not loaded" no "$(loaded "$T/modsys-missing")"
+
 # --- set -eu safety ------------------------------------------------------
 rmmods
 r=$(env STUB_UNAME="$N73" PATH="$T/bin:$PATH" HDMI21_TEST_MODROOT="$T/modroot" \

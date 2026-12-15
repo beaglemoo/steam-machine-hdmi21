@@ -393,8 +393,14 @@ main() {
 		. "$libdir/lib/native.sh"
 		hdmi21_native_detect cached "$libdir/out" || native_rc=$?
 		if [ "$native_rc" = 0 ]; then
-			log "native HDMI 2.1 kernel $(uname -r), nothing to do"
-			exit 0
+			# the stamp is about the stock module on disk; the patched override
+			# may still be the loaded one, and then the retrain below is needed
+			if hdmi21_patched_loaded; then
+				log "native HDMI 2.1 kernel $(uname -r), but the patched amdgpu module is still loaded; carrying on"
+			else
+				log "native HDMI 2.1 kernel $(uname -r), nothing to do"
+				exit 0
+			fi
 		fi
 	fi
 

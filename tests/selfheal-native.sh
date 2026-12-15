@@ -251,7 +251,7 @@ resume() { # release ; sets OUT and RC
 	RC=0
 	# shellcheck disable=SC2086 # STUB_ENV is one VAR=value word or empty
 	OUT=$(env STUB_UNAME="$1" PATH="$T/bin:$PATH" HDMI_FRL_REPO="$R" HDMI_FRL_TEST_CMDLINE="$T/cmdline.mask" \
-		HDMI_FRL_TEST_SYSFS="$T/empty" HDMI_FRL_TEST_DEBUGFS="$T/empty" ${STUB_ENV:-} \
+		HDMI_FRL_TEST_SYSFS="$T/empty" HDMI_FRL_TEST_DEBUGFS="$T/empty" HDMI_FRL_TEST_MODSYS="${MODSYS:-$T/empty}" ${STUB_ENV:-} \
 		bash "$R/selfheal/hdmi-frl-resume.sh" "${@:2}" 2>&1) || RC=$?
 }
 reset
@@ -266,6 +266,23 @@ case "$OUT" in *"native HDMI 2.1 kernel"*) bad "resume stood down with .hdmi21-f
 rm -f "$S/.hdmi21-force-build"
 STUB_ENV="STATE_DIR=$S" resume "$N73"
 expect_in "resume, STATE_DIR set and no force-build: native by stamp" "native HDMI 2.1 kernel $N73, nothing to do" "$OUT"
+rm -rf "$R/out"
+
+# a stamp describes the stock module on disk; the patched override can still be the
+# loaded one (until the reboot, or after a failed removal), and then resume
+# recovery is still wanted
+mkdir -p "$T/modsys-patched" "$T/modsys-stock"
+printf 'O\n' > "$T/modsys-patched/taint"
+: > "$T/modsys-stock/taint"
+mkdir -p "$R/out"; printf 'module\nx\n' > "$R/out/amdgpu-$N73.native"
+MODSYS="$T/modsys-patched" resume "$N73"
+expect "resume, native stamp, patched module loaded: exits 0" 0 "$RC"
+case "$OUT" in *"nothing to do"*) bad "resume skipped recovery with the patched module loaded: $OUT" ;; *) ok "resume, native stamp, patched module loaded: does not stand down" ;; esac
+expect_in "resume, native stamp, patched module loaded: carries on to the connectors" "no HDMI connectors" "$OUT"
+MODSYS="$T/modsys-stock" resume "$N73"
+expect_in "resume, native stamp, stock module loaded: stands down" "native HDMI 2.1 kernel $N73, nothing to do" "$OUT"
+MODSYS="$T/nonexistent" resume "$N73"
+expect_in "resume, native stamp, amdgpu not loaded: stands down" "native HDMI 2.1 kernel $N73, nothing to do" "$OUT"
 rm -rf "$R/out"
 
 # the resume unit gets the state directory, like the boot unit, on every (re)install

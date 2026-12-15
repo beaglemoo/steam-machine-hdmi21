@@ -18,10 +18,12 @@
 #   hdmi21_native_stamp OUT_DIR SOURCE REASON
 #   hdmi21_stock_module KERNEL_RELEASE  path of the stock amdgpu.ko[.zst|.xz]
 #   hdmi21_module_markers FILE          prints "found total"
+#   hdmi21_patched_loaded               0 when the loaded amdgpu carries the
+#                                       out-of-tree taint (our patched module)
 #
 # Inputs: HDMI21_NATIVE (1 force native, 0 force a build), and for tests
-# HDMI21_TEST_MODROOT, HDMI21_TEST_NATIVE_MARKERS, HDMI_FRL_TEST_CMDLINE and
-# HDMI_FRL_TEST_MODPARAM. The kernel release is `uname -r`.
+# HDMI21_TEST_MODROOT, HDMI21_TEST_NATIVE_MARKERS, HDMI_FRL_TEST_CMDLINE,
+# HDMI_FRL_TEST_MODPARAM and HDMI_FRL_TEST_MODSYS. The kernel release is `uname -r`.
 # shellcheck shell=sh disable=SC2034
 
 # One marker per line. Each is a string literal in the log or symbol tables of
@@ -35,6 +37,15 @@ mod_build_infopacket_vtem'
 
 HDMI21_NATIVE_SOURCE=none
 HDMI21_NATIVE_REASON=""
+
+# A native stamp describes the stock module on disk, but the patched override can
+# still be the loaded one (until the reboot after the stand-down, or after a
+# failed removal). setup.sh status --json reads the same taint for patched-loaded.
+hdmi21_patched_loaded() {
+	hdmi21_pl_taint=$(cat "${HDMI_FRL_TEST_MODSYS:-/sys/module/amdgpu}/taint" 2>/dev/null || true)
+	case "$hdmi21_pl_taint" in *O*) return 0 ;; esac
+	return 1
+}
 
 # First existing stock module of kernel release $1. modinfo is not used: it
 # resolves amdgpu to our updates/ override when one is installed.

@@ -67,6 +67,9 @@ All notable changes to this project are documented here. The format follows
   left half done: with the pending marker for the running kernel present it runs
   `depmod` and the initramfs rebuild even though the module file is gone, and stops
   with an error, keeping the units and the install, if that fails.
+- The resume unit no longer trusts a native stamp while the patched module is still
+  loaded (out-of-tree taint on amdgpu): the stamp describes the stock module on disk,
+  and until the reboot the FRL link recovery is still wanted.
 - `status --json` no longer reports `module.state` `native` while the patched
   module is still loaded after the stand-down: it reads `patched-loaded` with the
   new reboot reason `module_removed_still_loaded`.
