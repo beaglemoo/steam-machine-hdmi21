@@ -129,7 +129,7 @@ mkdir -p "$M/$N73/updates"; : > "$M/$N73/updates/amdgpu.ko.zst"
 STUB_ENV=STUB_RC_uninstall=1 heal "$N73"
 expect "native, uninstall.sh fails: exits 6" 6 "$RC"
 expect_in "native, uninstall.sh fails: the error is logged" "ERROR uninstall.sh failed" "$OUT"
-expect "native, uninstall.sh fails: the cleanup marker is kept" yes "$([ -f "$R/out/.native-cleanup-pending" ] && echo yes || echo no)"
+expect "native, uninstall.sh fails: the cleanup marker is kept" yes "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
 
 # uninstall.sh deletes the module and then fails (mkinitcpio): the next boot no
 # longer sees an override, but the marker makes it run uninstall.sh --resume again
@@ -142,15 +142,31 @@ expect "native, module gone and uninstall.sh failed: no override file left" no "
 STUB_ENV=STUB_RC_uninstall=1 heal "$N73"
 expect "next boot, still failing: uninstall.sh runs again without the file" 1 "$(called 'uninstall.sh --resume')"
 expect "next boot, still failing: exits 6 again" 6 "$RC"
-expect "next boot, still failing: the marker stays" yes "$([ -f "$R/out/.native-cleanup-pending" ] && echo yes || echo no)"
+expect "next boot, still failing: the marker stays" yes "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
 : > "$T/calls"
 heal "$N73"
 expect "next boot, uninstall.sh works: exits 0" 0 "$RC"
 expect "next boot, uninstall.sh works: it ran with --resume" 1 "$(called 'uninstall.sh --resume')"
-expect "next boot, uninstall.sh works: the marker is removed" no "$([ -f "$R/out/.native-cleanup-pending" ] && echo yes || echo no)"
+expect "next boot, uninstall.sh works: the marker is removed" no "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
 : > "$T/calls"
 heal "$N73"
 expect "after the cleanup: uninstall.sh is not run again" 0 "$(called uninstall.sh)"
+
+# the marker belongs to one kernel: another native kernel (a rollback to an older
+# image) must not run uninstall.sh --resume for it, and the first one still does
+N73B=7.3.1-valve3-1-neptune-73-g6fbfd992c8fe
+reset; mkmod "$N73" 4; mkmod "$N73B" 4
+mkdir -p "$M/$N73/updates"; : > "$M/$N73/updates/amdgpu.ko.zst"
+STUB_ENV="STUB_RC_uninstall=1 STUB_RM_TARGET=$M/$N73/updates/amdgpu.ko.zst" heal "$N73"
+expect "per-kernel marker: written for the failing kernel" yes "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
+: > "$T/calls"
+heal "$N73B"
+expect "per-kernel marker: another kernel boots fine" 0 "$RC"
+expect "per-kernel marker: another kernel does not run uninstall.sh" 0 "$(called uninstall.sh)"
+expect "per-kernel marker: another kernel keeps the marker" yes "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
+: > "$T/calls"
+STUB_ENV=STUB_RC_uninstall=1 heal "$N73"
+expect "per-kernel marker: the failing kernel resumes" 1 "$(called 'uninstall.sh --resume')"
 
 # no marker: the TMDS branch ends it before any of this
 reset; mkmod "$N73" 4; rm -f "$S/.hdmi-frl-enabled"

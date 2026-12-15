@@ -8,7 +8,7 @@
 #
 #   --resume  finish an interrupted removal: run depmod and mkinitcpio even
 #             when the override file is already gone (the self-heal does this
-#             while its .native-cleanup-pending marker exists)
+#             while its amdgpu-<kernel>.native-cleanup-pending marker exists)
 set -euo pipefail
 
 DRY=0

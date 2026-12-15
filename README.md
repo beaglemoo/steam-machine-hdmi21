@@ -320,7 +320,7 @@ On a native kernel:
   module step. A later SteamOS image without native support (a `nofrl` build) is
   picked up again on the next boot with no action from you. If the removal fails
   the self-heal exits 6 (`setup.sh` reports an error and exits 1, not 5) and keeps
-  `out/.native-cleanup-pending`; every native boot then runs
+  `out/amdgpu-<kernel>.native-cleanup-pending`; every boot of that kernel then runs
   `uninstall.sh --resume`, which finishes `depmod` and the initramfs rebuild even
   when the module file is already gone, until it succeeds.
 - `build.sh` exits **10** without downloading anything; `--check-kernel` prints

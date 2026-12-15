@@ -165,11 +165,11 @@ echo 1 > "$T/uninstall.rc"
 SETUP_ENV='' run_setup install --yes
 expect "uninstall.sh fails during the stand-down: exits 1, not 5" 1 "$RC"
 expect_in "uninstall.sh fails during the stand-down: says the override could not be removed" "could not be removed" "$OUT"
-expect "uninstall.sh fails during the stand-down: the retry marker is kept" yes "$(exists "$H/steam-machine-hdmi21/out/.native-cleanup-pending")"
+expect "uninstall.sh fails during the stand-down: the retry marker is kept" yes "$(exists "$H/steam-machine-hdmi21/out/amdgpu-$N73.native-cleanup-pending")"
 rm -f "$T/uninstall.rc"
 SETUP_ENV='' run_setup install --yes
 expect "the retry works: exits 5" 5 "$RC"
-expect "the retry works: the marker is removed" no "$(exists "$H/steam-machine-hdmi21/out/.native-cleanup-pending")"
+expect "the retry works: the marker is removed" no "$(exists "$H/steam-machine-hdmi21/out/amdgpu-$N73.native-cleanup-pending")"
 
 # --- an install made with --dir is found again without --dir -----------------
 # The unit's HDMI_FRL_REPO says where the install is; running the one-liner again
