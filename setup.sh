@@ -666,6 +666,7 @@ JSON_SYSFS=${HDMI_FRL_TEST_SYSFS:-/sys/class/drm}
 JSON_DEBUGFS=${HDMI_FRL_TEST_DEBUGFS:-/sys/kernel/debug/dri}
 JSON_MODPARAM=${HDMI_FRL_TEST_MODPARAM:-/sys/module/amdgpu/parameters}
 JSON_GRUBD=${HDMI_FRL_TEST_GRUBD:-/etc/default/grub.d}
+JSON_CMDLINE=${HDMI_FRL_TEST_CMDLINE:-/proc/cmdline}
 # What amdgpu.hdmi_allm_default is when nothing sets it: 2, Always On, as
 # patches/0003-amdgpu-dm-hdmi-allm-default.patch compiles it in. Keep in step.
 ALLM_MODULE_DEFAULT=2
@@ -1001,6 +1002,7 @@ do_status_json() {
 	local u_grub u_resume u_rebuild a_grub a_rebuild
 	local src rb_state=idle rb_h="" rb_l="" grubj jout
 	local reasons="" reason_txt="" reboot_needed=0 sep
+	local nat=0 n_src="" n_reason="" n_rc mp_mask
 
 	k=$(uname -r 2>/dev/null || true)
 	now=$(date +%s 2>/dev/null || true)
@@ -1015,6 +1017,18 @@ do_status_json() {
 	install_dir=${install_dir%/}
 	state_dir=$(resolve_state_dir "$install_dir")
 
+	# native HDMI 2.1: a stamp or the release name only (cached detection), so
+	# this stays fast and writes nothing; the self-heal writes the stamp
+	if [ ! -f "$state_dir/.hdmi21-force-build" ] && command -v hdmi21_native_detect >/dev/null 2>&1; then
+		n_rc=0
+		hdmi21_native_detect cached "$install_dir/out" || n_rc=$?
+		if [ "$n_rc" = 0 ]; then
+			nat=1
+			n_src=$HDMI21_NATIVE_SOURCE
+			n_reason=$HDMI21_NATIVE_REASON
+		fi
+	fi
+
 	# build output for this kernel
 	zst=$install_dir/out/amdgpu-$k.ko.zst
 	[ -f "$zst" ] && bmod=1
@@ -1026,12 +1040,19 @@ do_status_json() {
 	[ "$bmod" = 1 ] && [ -n "$k" ] && [ "${bvm%% *}" = "$k" ] && bmatch=1
 
 	# link mode: running (cmdline), configured (marker), grub drop-in
-	cmdline=$(cat /proc/cmdline 2>/dev/null || true)
+	cmdline=$(cat "$JSON_CMDLINE" 2>/dev/null || true)
 	mask=$({ printf '%s\n' "$cmdline" | tr -s '[:space:]' '\n' | sed -n 's/^amdgpu\.dcfeaturemask=//p' | tail -1; } || true)
 	running=TMDS
-	if [ -n "$mask" ] && frl_mask_has "$mask"; then running=FRL; fi
+	if [ -n "$mask" ]; then
+		if frl_mask_has "$mask"; then running=FRL; fi
+	elif [ -r "$JSON_MODPARAM/dcfeaturemask" ]; then
+		# no mask on the cmdline: the module's own default decides (a native
+		# kernel has the FRL bit on by default)
+		mp_mask=$(tr -d '[:space:]' < "$JSON_MODPARAM/dcfeaturemask" 2>/dev/null || true)
+		if [[ $mp_mask =~ ^[0-9]+$ ]] && frl_mask_has "$mp_mask"; then running=FRL; fi
+	fi
 	marker=0; [ -f "$state_dir/.hdmi-frl-enabled" ] && marker=1
-	dropin=0; [ -f /etc/default/grub.d/hdmi-frl.cfg ] && dropin=1
+	dropin=0; [ -f "$JSON_GRUBD/hdmi-frl.cfg" ] && dropin=1
 	configured=TMDS; [ "$marker" = 1 ] && configured=FRL
 	consistent=0; [ "$marker" = "$dropin" ] && consistent=1
 
@@ -1067,6 +1088,8 @@ do_status_json() {
 		else
 			m_state="installed-needs-reboot"
 		fi
+	elif [ "$nat" = 1 ]; then
+		m_state=native
 	fi
 
 	# display: the first connected HDMI connector, else the first one
@@ -1217,7 +1240,9 @@ do_status_json() {
 	case "$src_active" in
 		active|activating|reloading) rb_state=running ;;
 		*)
-			if [ -z "$rb_h" ]; then
+			if [ "$nat" = 1 ]; then
+				rb_state=not-needed
+			elif [ -z "$rb_h" ]; then
 				rb_state=idle
 			elif [[ $rb_h == *"rebuild complete"* ]] && [ "$m_inst" = 1 ] && [ "$m_match" = 1 ]; then
 				rb_state=succeeded-needs-reboot
@@ -1245,7 +1270,7 @@ do_status_json() {
 		reasons="${reasons}${sep}\"rebuild_succeeded\""; sep=","
 		reason_txt="${reason_txt:+$reason_txt; }the patched amdgpu module was rebuilt for this kernel"
 	fi
-	if [ "$running" != "$configured" ]; then
+	if [ "$running" != "$configured" ] && [ "$nat" = 0 ]; then
 		reasons="${reasons}${sep}\"mode_configured_differs\""; sep=","
 		reason_txt="${reason_txt:+$reason_txt; }the next boot is set to $configured but $running is running"
 	fi
@@ -1272,6 +1297,7 @@ do_status_json() {
 	local J
 	J="{\"schema\":1,\"version\":$(json_str "$VERSION"),\"generated_at\":$(json_int_or_null "$now"),\"boot_id\":$(json_nstr "$boot_id"),\"as_root\":$(json_bool "$as_root")"
 	J="$J,\"install_dir\":$(json_str "$install_dir"),\"state_dir\":$(json_str "$state_dir"),\"installed\":$(json_bool "$installed"),\"kernel\":$(json_str "$k")"
+	J="$J,\"native\":{\"detected\":$(json_bool "$nat"),\"source\":$(json_nstr "$n_src"),\"reason\":$(json_nstr "$n_reason")}"
 	J="$J,\"build\":{\"module\":$(json_bool "$bmod"),\"vermagic\":$(json_nstr "$bvm"),\"matches_kernel\":$(json_bool "$bmatch")}"
 	J="$J,\"mode\":{\"running\":\"$running\",\"cmdline_mask\":$(json_nstr "$mask"),\"configured\":\"$configured\",\"marker\":$(json_bool "$marker"),\"dropin\":$(json_bool "$dropin"),\"consistent\":$(json_bool "$consistent")}"
 	J="$J,\"module\":{\"installed\":$(json_bool "$m_inst"),\"installed_vermagic\":$(json_nstr "$m_vm"),\"installed_matches_kernel\":$(json_bool "$m_match"),\"resolves_to_updates\":$(json_bool "$m_res"),\"loaded\":$(json_bool "$m_loaded"),\"taint_o\":$(json_bool "$m_taint"),\"srcversion_match\":$(json_tri "$m_srcmatch"),\"installed_after_boot\":$(json_bool "$m_after"),\"state\":\"$m_state\"}"
