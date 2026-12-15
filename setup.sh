@@ -478,7 +478,7 @@ dry_forward() { # script
 # rebuilding the module, removes a leftover override and keeps the grub drop-ins
 # and markers, so going back to a nofrl image needs nothing from the user.
 do_standdown() {
-	local ov v
+	local ov v sh_rc
 	resolve_install_dir
 	log "native HDMI 2.1: $HDMI21_NATIVE_REASON"
 	log "the package is not needed on kernel $(uname -r); standing the install in $INSTALL_DIR down"
@@ -502,8 +502,22 @@ do_standdown() {
 		HDMI_FRL_TEST_CMDLINE HDMI_FRL_TEST_MODPARAM HDMI_FRL_TEST_GRUBD; do
 		if [ -n "${!v:-}" ]; then ov+=("$v=${!v}"); fi
 	done
+	sh_rc=0
 	run sudo env HDMI_FRL_REPO="$SELF_DIR" STATE_DIR="$HOME" ${ov[@]+"${ov[@]}"} \
-		sh "$SELF_DIR/selfheal/hdmi-frl-selfheal.sh"
+		sh "$SELF_DIR/selfheal/hdmi-frl-selfheal.sh" || sh_rc=$?
+	if [ "$sh_rc" != 0 ]; then
+		# 6: the self-heal could not remove the patched amdgpu override. This is
+		# a failure, not "not needed": the override or the initramfs may still be
+		# the patched one. The self-heal keeps a marker and retries at every boot.
+		if [ "$sh_rc" = 6 ]; then
+			printf '[setup] ERROR: the patched amdgpu override could not be removed (see the output above).\n' >&2
+			printf '[setup] The self-heal retries at every boot; to retry now run: sudo bash %s/uninstall.sh --resume\n' "$SELF_DIR" >&2
+		else
+			printf '[setup] ERROR: the self-heal run failed (exit %s, see the output above).\n' "$sh_rc" >&2
+		fi
+		STEP=0
+		exit 1
+	fi
 	STEP=0
 
 	if [ -d "$CACHE_DIR" ] && ask "Delete the source cache $CACHE_DIR (about 7 GB, only a build needs it)?" n; then

@@ -20,6 +20,12 @@
 # the module section. The drop-ins and markers stay, so a later SteamOS image
 # that reverts native support (the nofrl builds) picks the setup straight up.
 # The file $STATE_DIR/.hdmi21-force-build turns the native check off.
+#
+# Removing a leftover override is retried until it works: $OUT_DIR/.native-cleanup-pending
+# is written before uninstall.sh runs and deleted only when it succeeded, and
+# while it exists every native boot runs uninstall.sh --resume again, even
+# though the module file is gone by then (the initramfs may not be rebuilt yet).
+# A failed removal exits 6, so the unit shows as failed.
 set -u
 
 REPO_DIR=${HDMI_FRL_REPO:-$(cd -- "$(dirname -- "$0")/.." && pwd)}
@@ -37,6 +43,7 @@ TARGET=${HDMI21_TEST_MODROOT:-/lib/modules}/$K/updates/amdgpu.ko.zst
 MODULE=$REPO_DIR/out/amdgpu-$K.ko.zst
 OUT_DIR=$REPO_DIR/out
 NATIVE_LIB=$REPO_DIR/lib/native.sh
+PENDING=$OUT_DIR/.native-cleanup-pending
 
 # A transient rebuild unit is a fresh process, so the override has to be set here.
 if [ -f "$STATE_DIR/.hdmi21-force-build" ]; then HDMI21_NATIVE=0; export HDMI21_NATIVE; fi
@@ -134,9 +141,23 @@ if [ -r "$NATIVE_LIB" ]; then
 	if [ "$nrc" = 0 ]; then
 		log "native HDMI 2.1 in $K ($HDMI21_NATIVE_REASON), not rebuilding"
 		record_native
-		if [ -f "$TARGET" ]; then
-			log "removing the patched amdgpu override $TARGET"
-			"$REPO_DIR/uninstall.sh" || log "ERROR uninstall.sh failed, the override is still installed"
+		if [ -f "$TARGET" ] || [ -f "$PENDING" ]; then
+			if [ -f "$PENDING" ]; then
+				log "finishing the earlier removal of the patched amdgpu override"
+			else
+				log "removing the patched amdgpu override $TARGET"
+			fi
+			# written first and kept until uninstall.sh has succeeded: it deletes
+			# the module before it rebuilds the initramfs, so a failure in between
+			# leaves no $TARGET behind to tell the next boot about it
+			mkdir -p "$OUT_DIR" 2>/dev/null || true
+			: > "$PENDING" 2>/dev/null || log "could not write $PENDING, a failed removal will not be retried"
+			if "$REPO_DIR/uninstall.sh" --resume; then
+				rm -f "$PENDING"
+			else
+				log "ERROR uninstall.sh failed, the override is not fully removed; retrying at the next boot"
+				exit 6
+			fi
 		fi
 		exit 0
 	fi

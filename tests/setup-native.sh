@@ -33,8 +33,11 @@ cp "$ROOT/selfheal/hdmi-frl-selfheal.sh" "$ROOT/selfheal/hdmi-frl-resume.sh" "$S
 . "$ROOT/lib/native.sh"
 MARKERS=$HDMI21_NATIVE_MARKERS
 
+# $T/uninstall.rc, when present, is the exit code of uninstall.sh (the sudo shim
+# wipes the environment, so a file is the only way to reach it)
 for s in build install uninstall; do
-	printf '#!/bin/sh\necho "%s.sh $*" >> "%s/calls"\nexit 0\n' "$s" "$T" > "$SRC/$s.sh"
+	# shellcheck disable=SC2016 # the stub expands $* and the rc file itself
+	printf '#!/bin/sh\necho "%s.sh $*" >> "%s/calls"\nexit $(cat "%s/%s.rc" 2>/dev/null || echo 0)\n' "$s" "$T" "$T" "$s" > "$SRC/$s.sh"
 done
 # the unit installer: record which checkout it ran from, so a stand-down that
 # went to the wrong directory shows
@@ -153,6 +156,20 @@ expect "module, existing install: exits 5" 5 "$RC"
 expect_in "module: the self-heal agrees it is native" "hdmi-frl: native HDMI 2.1 in $N73" "$OUT"
 expect "module: no systemd-run" 0 "$(called systemd-run)"
 expect "module: the self-heal stamped the kernel" module "$(sed -n 1p "$H/steam-machine-hdmi21/out/amdgpu-$N73.native" 2>/dev/null || true)"
+
+# --- a failed removal of the override is a failure, not "not needed" ----------
+reset "$N73"; mkmod "$N73" 4
+mkdir -p "$M/$N73/updates"; : > "$M/$N73/updates/amdgpu.ko.zst"
+mkinstall "$H/steam-machine-hdmi21"
+echo 1 > "$T/uninstall.rc"
+SETUP_ENV='' run_setup install --yes
+expect "uninstall.sh fails during the stand-down: exits 1, not 5" 1 "$RC"
+expect_in "uninstall.sh fails during the stand-down: says the override could not be removed" "could not be removed" "$OUT"
+expect "uninstall.sh fails during the stand-down: the retry marker is kept" yes "$(exists "$H/steam-machine-hdmi21/out/.native-cleanup-pending")"
+rm -f "$T/uninstall.rc"
+SETUP_ENV='' run_setup install --yes
+expect "the retry works: exits 5" 5 "$RC"
+expect "the retry works: the marker is removed" no "$(exists "$H/steam-machine-hdmi21/out/.native-cleanup-pending")"
 
 # --- an install made with --dir is found again without --dir -----------------
 # The unit's HDMI_FRL_REPO says where the install is; running the one-liner again

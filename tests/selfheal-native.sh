@@ -32,6 +32,8 @@ for s in build install uninstall; do
 	cat > "$R/$s.sh" <<STUB
 #!/bin/sh
 echo "$s.sh \$*" >> "$T/calls"
+# like the real uninstall.sh, which deletes the module before it can fail
+if [ -n "\${STUB_RM_TARGET:-}" ]; then rm -f "\$STUB_RM_TARGET"; fi
 exit \${STUB_RC_$s:-0}
 STUB
 	chmod +x "$R/$s.sh"
@@ -125,8 +127,30 @@ expect "native with an override: uninstall.sh ran" 1 "$(called uninstall.sh)"
 reset; mkmod "$N73" 4
 mkdir -p "$M/$N73/updates"; : > "$M/$N73/updates/amdgpu.ko.zst"
 STUB_ENV=STUB_RC_uninstall=1 heal "$N73"
-expect "native, uninstall.sh fails: still exits 0" 0 "$RC"
+expect "native, uninstall.sh fails: exits 6" 6 "$RC"
 expect_in "native, uninstall.sh fails: the error is logged" "ERROR uninstall.sh failed" "$OUT"
+expect "native, uninstall.sh fails: the cleanup marker is kept" yes "$([ -f "$R/out/.native-cleanup-pending" ] && echo yes || echo no)"
+
+# uninstall.sh deletes the module and then fails (mkinitcpio): the next boot no
+# longer sees an override, but the marker makes it run uninstall.sh --resume again
+reset; mkmod "$N73" 4
+mkdir -p "$M/$N73/updates"; : > "$M/$N73/updates/amdgpu.ko.zst"
+STUB_ENV="STUB_RC_uninstall=1 STUB_RM_TARGET=$M/$N73/updates/amdgpu.ko.zst" heal "$N73"
+expect "native, module gone and uninstall.sh failed: exits 6" 6 "$RC"
+expect "native, module gone and uninstall.sh failed: no override file left" no "$([ -f "$M/$N73/updates/amdgpu.ko.zst" ] && echo yes || echo no)"
+: > "$T/calls"
+STUB_ENV=STUB_RC_uninstall=1 heal "$N73"
+expect "next boot, still failing: uninstall.sh runs again without the file" 1 "$(called 'uninstall.sh --resume')"
+expect "next boot, still failing: exits 6 again" 6 "$RC"
+expect "next boot, still failing: the marker stays" yes "$([ -f "$R/out/.native-cleanup-pending" ] && echo yes || echo no)"
+: > "$T/calls"
+heal "$N73"
+expect "next boot, uninstall.sh works: exits 0" 0 "$RC"
+expect "next boot, uninstall.sh works: it ran with --resume" 1 "$(called 'uninstall.sh --resume')"
+expect "next boot, uninstall.sh works: the marker is removed" no "$([ -f "$R/out/.native-cleanup-pending" ] && echo yes || echo no)"
+: > "$T/calls"
+heal "$N73"
+expect "after the cleanup: uninstall.sh is not run again" 0 "$(called uninstall.sh)"
 
 # no marker: the TMDS branch ends it before any of this
 reset; mkmod "$N73" 4; rm -f "$S/.hdmi-frl-enabled"

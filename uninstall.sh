@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Remove the patched amdgpu module override, restoring the stock module.
 #
-#   sudo ./uninstall.sh [--dry-run]
+#   sudo ./uninstall.sh [--dry-run] [--resume]
 #
 # Reboot afterwards. This does not change the grub HDMI mode; use
 # ./hdmi-mode.sh tmds for that.
+#
+#   --resume  finish an interrupted removal: run depmod and mkinitcpio even
+#             when the override file is already gone (the self-heal does this
+#             while its .native-cleanup-pending marker exists)
 set -euo pipefail
 
 DRY=0
+RESUME=0
 log() { printf '[uninstall] %s\n' "$*"; }
 die() { printf '[uninstall] ERROR: %s\n' "$*" >&2; exit 1; }
 run() {
@@ -17,7 +22,8 @@ run() {
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--dry-run) DRY=1; shift ;;
-		-h|--help) sed -n '2,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		--resume) RESUME=1; shift ;;
+		-h|--help) sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
@@ -25,15 +31,21 @@ done
 KREL=$(uname -r)
 NEPTUNE=$(printf '%s\n' "$KREL" | grep -o 'neptune-[0-9]\+' | head -1)
 KPKG="linux-${NEPTUNE:-neptune}"
-TARGET="/lib/modules/$KREL/updates/amdgpu.ko.zst"
+# HDMI21_TEST_MODROOT is test-only; nothing on a Deck sets it.
+MODROOT=${HDMI21_TEST_MODROOT:-/lib/modules}
+TARGET="$MODROOT/$KREL/updates/amdgpu.ko.zst"
 
 [ "$DRY" = 1 ] || [ "$(id -u)" = 0 ] || die "run as root (sudo ./uninstall.sh)"
 
-if [ ! -f "$TARGET" ]; then
+if [ ! -f "$TARGET" ] && [ "$RESUME" = 0 ]; then
 	log "$TARGET is not installed, nothing to do"
 	exit 0
 fi
-log "removing $TARGET"
+if [ -f "$TARGET" ]; then
+	log "removing $TARGET"
+else
+	log "$TARGET is already gone, finishing the removal (depmod, initramfs)"
+fi
 
 PRESET="/etc/mkinitcpio.d/$KPKG.preset"
 IMAGE=""
@@ -47,7 +59,9 @@ run steamos-readonly disable
 [ "$DRY" = 1 ] || trap readonly_enable EXIT
 
 run rm -f "$TARGET"
-run rmdir --ignore-fail-on-non-empty "/lib/modules/$KREL/updates"
+if [ -d "$MODROOT/$KREL/updates" ]; then
+	run rmdir --ignore-fail-on-non-empty "$MODROOT/$KREL/updates"
+fi
 run depmod -a "$KREL"
 
 BEFORE=$(img_stamp)
