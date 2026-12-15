@@ -24,6 +24,18 @@ F=/etc/default/grub.d/hdmi-frl.cfg
 M=$STATE_DIR/.hdmi-frl-enabled
 MASK=amdgpu.dcfeaturemask=0x402
 
+# Cached detection (a stamp or the release name): status must stay quick and
+# writes nothing.
+hdmi21_is_native() {
+	d=$(dirname -- "$0")
+	[ -r "$d/lib/native.sh" ] || return 1
+	# shellcheck disable=SC1091
+	. "$d/lib/native.sh"
+	n=0
+	hdmi21_native_detect cached "$d/out" || n=$?
+	[ "$n" = 0 ]
+}
+
 need_root() { [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }; }
 
 case "${1:-status}" in
@@ -56,6 +68,8 @@ CFG
 		else
 			echo "amdgpu: patched override installed, not loaded yet (reboot)"
 		fi
+	elif hdmi21_is_native; then
+		echo "amdgpu: stock module with native HDMI 2.1 (VRR over FRL works)"
 	else
 		echo "amdgpu: stock module (no VRR on an FRL link)"
 	fi

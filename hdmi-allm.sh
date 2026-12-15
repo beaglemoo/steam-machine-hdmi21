@@ -48,6 +48,18 @@ GRUB_CMDLINE_LINUX_DEFAULT="\${GRUB_CMDLINE_LINUX_DEFAULT} amdgpu.hdmi_allm_defa
 CFG
 }
 
+# Cached detection (a stamp or the release name): status must stay quick and
+# writes nothing.
+hdmi21_is_native() {
+	d=$(dirname -- "$0")
+	[ -r "$d/lib/native.sh" ] || return 1
+	# shellcheck disable=SC1091
+	. "$d/lib/native.sh"
+	n=0
+	hdmi21_native_detect cached "$d/out" || n=$?
+	[ "$n" = 0 ]
+}
+
 name_of() {
 	case "$1" in 0) echo disabled ;; 1) echo dynamic ;; 2) echo always-on ;; *) echo "unknown ($1)" ;; esac
 }
@@ -100,6 +112,8 @@ case "${1:-status}" in
 	fi
 	if [ -r "$PARAM" ]; then
 		echo "allm running: $(name_of "$(cat "$PARAM")")"
+	elif hdmi21_is_native; then
+		echo "allm running: native kernel (sent while VRR is active; setting ignored)"
 	else
 		echo "allm running: patched module not loaded"
 	fi

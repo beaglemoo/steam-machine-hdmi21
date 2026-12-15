@@ -24,8 +24,9 @@
 #   --dry-run   print what would be done, change nothing, never use sudo
 #
 # Exit codes: 0 ok, 1 a step failed, 2 usage, 3 refused by a preflight check,
-# 4 declined at a prompt. The log is $HDMI21_LOG, default
-# ~/steam-machine-hdmi21-setup.log.
+# 4 declined at a prompt, 5 not needed: the kernel has native HDMI 2.1 (nothing
+# is installed; an existing install is stood down). The log is $HDMI21_LOG,
+# default ~/steam-machine-hdmi21-setup.log.
 set -euo pipefail
 
 SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -53,6 +54,15 @@ selfheal/hdmi-frl-selfheal.sh selfheal/hdmi-frl-resume.sh"
 # a module from before the stamp existed (1.0.0) was built from this set.
 LEGACY_PATCHES_SHA=2172983dbd3bae7ba2dc45ba29a25758f9bf9569780286dc547fb324c51a4aff
 
+# Native HDMI 2.1 detection (lib/native.sh). NATIVE_RC: 0 native, 1 not, 2 unknown.
+NATIVE_LIB=$SELF_DIR/lib/native.sh
+NATIVE_RC=2
+HDMI21_NATIVE_REASON=""
+if [ -r "$NATIVE_LIB" ]; then
+	# shellcheck disable=SC1090
+	. "$NATIVE_LIB"
+fi
+
 STEP=0
 KEEPALIVE_PID=""
 TEE_PID=""
@@ -65,7 +75,7 @@ log() { printf '[setup] %s\n' "$*"; }
 warn() { printf '[setup] WARNING: %s\n' "$*" >&2; }
 die() { printf '[setup] ERROR: %s\n' "$*" >&2; exit 1; }
 refuse() { printf '[setup] %s\n' "$*" >&2; exit 3; }
-usage() { sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 usage_error() { printf '[setup] %s (see --help)\n' "$*" >&2; exit 2; }
 run() {
 	if [ "$DRY" = 1 ]; then log "would run: $*"; else "$@"; fi
@@ -174,6 +184,31 @@ start_logging() {
 	log "kernel $(uname -r)"
 }
 
+# --- native HDMI 2.1 --------------------------------------------------------
+# Sets NATIVE_RC (0 native, 1 not native, 2 unknown) and, from lib/native.sh,
+# HDMI21_NATIVE_SOURCE and HDMI21_NATIVE_REASON. Unknown counts as "not native":
+# the package is then used as before. $1 is full or cached, $2 the out/ directory
+# that may hold the stamp. A file .hdmi21-force-build in the state directory
+# turns the check off.
+native_detect() { # mode out-dir
+	NATIVE_RC=2
+	if ! command -v hdmi21_native_detect >/dev/null 2>&1; then
+		HDMI21_NATIVE_REASON="lib/native.sh is missing"
+		return 0
+	fi
+	if [ -f "${STATE_DIR:-$HOME}/.hdmi21-force-build" ]; then export HDMI21_NATIVE=0; fi
+	NATIVE_RC=0
+	hdmi21_native_detect "$1" "$2" || NATIVE_RC=$?
+}
+
+native_summary() {
+	printf '[setup] This kernel (%s) has native HDMI 2.1: %s.\n' "$(uname -r)" "$HDMI21_NATIVE_REASON"
+	printf '[setup] steam-machine-hdmi21 is not needed on it.\n'
+	printf '[setup] Needed (the stock module lacks it): SteamOS 3.9.7 Stable 7.2.15-valve1-nofrl-1,\n'
+	printf '[setup] 3.9.9 Beta 7.2.15-valve1-nofrl2-1 and older. Not needed (native): 3.10 Preview\n'
+	printf '[setup] 7.3.1-valve2 and later, and Preview 7.2.10-valve1 and 7.2.15-valve1.\n'
+}
+
 # --- preflight ------------------------------------------------------------
 # True when out/ already holds a module for the running kernel that was built
 # from the patches in this tree, so an upgrade that only touches scripts does
@@ -210,11 +245,17 @@ preflight_basic() {
 
 # 4-10: install only, run once the scripts are in their final place.
 preflight_install() {
-	local krel have_deps=1 have_cache=0 avail need=12 net_ok=1 reuse=0
+	local krel have_deps=1 have_cache=0 avail need=12 net_ok=1 reuse=0 chk
 	krel=$(uname -r)
 	if module_is_current; then reuse=1; need=0; fi
 
-	bash "$SELF_DIR/build.sh" --check-kernel || refuse "this kernel is not supported (see above)"
+	chk=0
+	bash "$SELF_DIR/build.sh" --check-kernel || chk=$?
+	case "$chk" in
+		0) ;;
+		10) native_detect full "$SELF_DIR/out"; native_exit ;;
+		*) refuse "this kernel is not supported (see above)" ;;
+	esac
 
 	if [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)" != Fremont ]; then
 		warn "this does not look like a Steam Machine (product_name is not Fremont)"
@@ -401,6 +442,49 @@ dry_forward() { # script
 	bash "$SELF_DIR/$1" --dry-run || log "(dry run of $1 is not possible yet, rc=$?)"
 }
 
+# --- native stand-down ----------------------------------------------------
+# A native kernel with the package already installed: the self-heal stops
+# rebuilding the module, removes a leftover override and keeps the grub drop-ins
+# and markers, so going back to a nofrl image needs nothing from the user.
+do_standdown() {
+	resolve_install_dir
+	log "native HDMI 2.1: $HDMI21_NATIVE_REASON"
+	log "the package is not needed on kernel $(uname -r); standing the install in $INSTALL_DIR down"
+	start_keepalive
+
+	STEP=1; log "step 1/3: stop a running rebuild"
+	if systemctl is-active -q hdmi-frl-rebuild 2>/dev/null; then
+		run sudo systemctl stop hdmi-frl-rebuild
+	else
+		log "no rebuild running"
+	fi
+
+	STEP=2; log "step 2/3: refresh the self-heal units"
+	if [ "$DRY" = 1 ]; then dry_forward setup-selfheal.sh; else sudo bash "$SELF_DIR/setup-selfheal.sh"; fi
+
+	STEP=3; log "step 3/3: run the self-heal once (drops a leftover patched module)"
+	run sudo env HDMI_FRL_REPO="$SELF_DIR" STATE_DIR="$HOME" sh "$SELF_DIR/selfheal/hdmi-frl-selfheal.sh"
+	STEP=0
+
+	if [ -d "$CACHE_DIR" ] && ask "Delete the source cache $CACHE_DIR (about 7 GB, only a build needs it)?" n; then
+		run sudo rm -rf "$CACHE_DIR"
+	fi
+	log "the self-heal units stay installed and do nothing on a native kernel; the grub"
+	log "drop-in and marker stay too, so a kernel without native support is picked up again"
+	log "to remove everything: bash $SELF_DIR/setup.sh uninstall"
+	exit 5
+}
+
+# Called once the install location is final (after relocate).
+native_exit() {
+	if [ -e "$UNIT_PATH" ]; then
+		do_standdown
+	fi
+	native_summary
+	STEP=0
+	exit 5
+}
+
 # --- install --------------------------------------------------------------
 verify_install() {
 	local krel failed=0
@@ -425,6 +509,7 @@ verify_install() {
 }
 
 do_install() {
+	local build_rc
 	log "first run downloads about 3.4 GB of kernel source, extracting it takes a few"
 	log "minutes, and the build takes about 2-4 minutes"
 	ask "Proceed with the install?" y || exit 4
@@ -435,7 +520,15 @@ do_install() {
 		log "out/ already holds a module for $(uname -r) built from these patches, not rebuilding"
 		log "(HDMI21_REBUILD=1 forces a rebuild)"
 	else
-		run bash "$SELF_DIR/build.sh"
+		build_rc=0
+		run bash "$SELF_DIR/build.sh" || build_rc=$?
+		if [ "$build_rc" = 10 ]; then
+			native_detect full "$SELF_DIR/out"
+			[ -n "$HDMI21_NATIVE_REASON" ] || HDMI21_NATIVE_REASON="build.sh found native HDMI 2.1"
+			STEP=0
+			native_exit
+		fi
+		[ "$build_rc" = 0 ] || exit "$build_rc"
 	fi
 
 	STEP=2; log "step 2/5: install the module"
@@ -511,6 +604,12 @@ do_uninstall() {
 do_allm() {
 	local k
 	k=$(uname -r)
+	native_detect full "$SELF_DIR/out"
+	if [ "$NATIVE_RC" = 0 ]; then
+		printf '[setup] the native kernel ignores amdgpu.hdmi_allm_default; it sends ALLM itself while VRR is active\n' >&2
+		STEP=0
+		exit 5
+	fi
 	if [ "$DRY" = 0 ] && [ ! -f "/lib/modules/$k/updates/amdgpu.ko.zst" ]; then
 		warn "the patched amdgpu module is not installed for $k; the setting is stored and used once it is"
 	fi
@@ -529,6 +628,8 @@ do_status() {
 	echo "version     $VERSION"
 	echo "install dir $INSTALL_DIR"
 	echo "kernel      $k"
+	native_detect full "$INSTALL_DIR/out"
+	if [ "$NATIVE_RC" = 0 ]; then echo "native      yes ($HDMI21_NATIVE_REASON)"; else echo "native      no"; fi
 	if [ -f "$INSTALL_DIR/out/amdgpu-$k.ko.zst.vermagic" ]; then
 		vm=$(cat "$INSTALL_DIR/out/amdgpu-$k.ko.zst.vermagic")
 		echo "built       $vm"
@@ -1199,9 +1300,17 @@ case "$CMD" in
 		do_uninstall ;;
 	install)
 		preflight_basic
+		# Before anything is copied, asked or refused: on a native kernel a fresh
+		# install is simply not needed. An existing one is stood down below.
+		native_detect full "$SELF_DIR/out"
+		if [ "$NATIVE_RC" = 0 ] && [ ! -e "$UNIT_PATH" ]; then
+			native_summary
+			exit 5
+		fi
 		if [ "${HDMI21_RELOCATED:-0}" != 1 ]; then relocate; fi
 		start_logging
 		normalise_modes "$SELF_DIR"
+		if [ "$NATIVE_RC" = 0 ]; then native_exit; fi
 		preflight_install
 		do_install ;;
 esac
