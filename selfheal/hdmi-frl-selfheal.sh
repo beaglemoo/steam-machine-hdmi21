@@ -14,18 +14,32 @@
 # Everything keys off the marker file $STATE_DIR/.hdmi-frl-enabled. No marker
 # means TMDS was chosen: the drop-in is removed and nothing else happens. The
 # ALLM drop-in follows its own marker, $STATE_DIR/.hdmi21-allm, in either mode.
+#
+# On a kernel whose stock amdgpu already does HDMI 2.1 (lib/native.sh) no module
+# is built or kept: a leftover override is removed and the script stops before
+# the module section. The drop-ins and markers stay, so a later SteamOS image
+# that reverts native support (the nofrl builds) picks the setup straight up.
+# The file $STATE_DIR/.hdmi21-force-build turns the native check off.
 set -u
 
 REPO_DIR=${HDMI_FRL_REPO:-$(cd -- "$(dirname -- "$0")/.." && pwd)}
 STATE_DIR=${STATE_DIR:-/home/deck}
 MARKER=$STATE_DIR/.hdmi-frl-enabled
-DROPIN=/etc/default/grub.d/hdmi-frl.cfg
+# HDMI_FRL_TEST_GRUBD and HDMI21_TEST_MODROOT are test-only: the real paths are
+# the defaults and nothing in the units sets them.
+GRUBD=${HDMI_FRL_TEST_GRUBD:-/etc/default/grub.d}
+DROPIN=$GRUBD/hdmi-frl.cfg
 MASK=amdgpu.dcfeaturemask=0x402
 ALLM_MARKER=$STATE_DIR/.hdmi21-allm
-ALLM_DROPIN=/etc/default/grub.d/hdmi21-allm.cfg
+ALLM_DROPIN=$GRUBD/hdmi21-allm.cfg
 K=$(uname -r)
-TARGET=/lib/modules/$K/updates/amdgpu.ko.zst
+TARGET=${HDMI21_TEST_MODROOT:-/lib/modules}/$K/updates/amdgpu.ko.zst
 MODULE=$REPO_DIR/out/amdgpu-$K.ko.zst
+OUT_DIR=$REPO_DIR/out
+NATIVE_LIB=$REPO_DIR/lib/native.sh
+
+# A transient rebuild unit is a fresh process, so the override has to be set here.
+if [ -f "$STATE_DIR/.hdmi21-force-build" ]; then HDMI21_NATIVE=0; export HDMI21_NATIVE; fi
 
 log() { echo "hdmi-frl: $*"; }
 
@@ -35,9 +49,36 @@ vermagic_ok() {
 	[ "$v" = "$K" ]
 }
 
+# Remember that this kernel is native so the status JSON and the resume unit can
+# tell without decompressing the module. Owned by whoever owns the checkout.
+record_native() {
+	if [ "$HDMI21_NATIVE_SOURCE" = stamp ] || [ "$HDMI21_NATIVE_SOURCE" = override ]; then return 0; fi
+	if hdmi21_native_stamp "$OUT_DIR" "$HDMI21_NATIVE_SOURCE" "$HDMI21_NATIVE_REASON"; then
+		owner=$(stat -c %u:%g "$REPO_DIR" 2>/dev/null || true)
+		if [ -n "$owner" ] && [ "$owner" != 0:0 ]; then
+			chown "$owner" "$OUT_DIR" "$OUT_DIR/amdgpu-$K.native" 2>/dev/null || true
+		fi
+	else
+		log "could not write the native stamp in $OUT_DIR"
+	fi
+}
+
 do_rebuild() {
 	log "rebuilding the patched amdgpu module for $K"
-	if ! "$REPO_DIR/build.sh"; then log "ERROR build.sh failed"; exit 1; fi
+	rc=0
+	"$REPO_DIR/build.sh" || rc=$?
+	if [ "$rc" = 10 ]; then
+		log "build.sh found native HDMI 2.1 in $K, nothing to rebuild"
+		if [ -r "$NATIVE_LIB" ]; then
+			# shellcheck disable=SC1090
+			. "$NATIVE_LIB"
+			nrc=0
+			hdmi21_native_detect full "$OUT_DIR" || nrc=$?
+			[ "$nrc" != 0 ] || record_native
+		fi
+		exit 0
+	fi
+	if [ "$rc" != 0 ]; then log "ERROR build.sh failed"; exit 1; fi
 	if ! "$REPO_DIR/install.sh"; then log "ERROR install.sh failed"; exit 1; fi
 	log "rebuild complete, reboot to load the patched module"
 }
@@ -82,6 +123,25 @@ elif ! grep -q "$MASK" /proc/cmdline; then
 	update-grub
 else
 	log "FRL mask present"
+fi
+
+# --- native HDMI 2.1 ------------------------------------------------------
+if [ -r "$NATIVE_LIB" ]; then
+	# shellcheck disable=SC1090
+	. "$NATIVE_LIB"
+	nrc=0
+	hdmi21_native_detect full "$OUT_DIR" || nrc=$?
+	if [ "$nrc" = 0 ]; then
+		log "native HDMI 2.1 in $K ($HDMI21_NATIVE_REASON), not rebuilding"
+		record_native
+		if [ -f "$TARGET" ]; then
+			log "removing the patched amdgpu override $TARGET"
+			"$REPO_DIR/uninstall.sh" || log "ERROR uninstall.sh failed, the override is still installed"
+		fi
+		exit 0
+	fi
+else
+	log "$NATIVE_LIB is missing, cannot tell whether $K is native; carrying on as before"
 fi
 
 # --- patched amdgpu module ------------------------------------------------

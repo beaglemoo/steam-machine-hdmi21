@@ -363,7 +363,7 @@ handle_connector() {
 
 # --- connectors -----------------------------------------------------------
 main() {
-	local connectors path sysname card conn rc=0
+	local connectors path sysname card conn rc=0 libdir native_rc=0
 
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -373,6 +373,19 @@ main() {
 			*) die "unknown argument: $1 (see --help)" ;;
 		esac
 	done
+
+	# A native kernel retrains FRL on a hotplug by itself. Cached detection only
+	# (a stamp or the release name): this runs on every resume and must be quick.
+	libdir=${HDMI_FRL_REPO:-$(dirname -- "$0")/..}
+	if [ -r "$libdir/lib/native.sh" ]; then
+		# shellcheck disable=SC1091
+		. "$libdir/lib/native.sh"
+		hdmi21_native_detect cached "$libdir/out" || native_rc=$?
+		if [ "$native_rc" = 0 ]; then
+			log "native HDMI 2.1 kernel $(uname -r), nothing to do"
+			exit 0
+		fi
+	fi
 
 	if ! frl_mask_set; then
 		log "no FRL mask on the cmdline, nothing to do"
