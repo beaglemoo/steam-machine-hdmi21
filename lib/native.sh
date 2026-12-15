@@ -164,17 +164,22 @@ hdmi21_native_detect() {
 		esac
 	fi
 
-	# D: the default feature mask, only meaningful while the cmdline sets none
+	# D: the default feature mask, only meaningful while the cmdline sets none and
+	# the loaded module is the stock one (a loaded patched override was built from
+	# a nofrl source whose default mask has no FRL bit, so it says nothing about
+	# the stock module on disk)
 	hdmi21_nd_d=na
 	hdmi21_nd_cmd=$(cat "${HDMI_FRL_TEST_CMDLINE:-/proc/cmdline}" 2>/dev/null || true)
 	case " $hdmi21_nd_cmd " in
 		*" amdgpu.dcfeaturemask="*) ;;
 		*)
-			hdmi21_nd_mp=$(cat "${HDMI_FRL_TEST_MODPARAM:-/sys/module/amdgpu/parameters}/dcfeaturemask" 2>/dev/null || true)
-			case "$hdmi21_nd_mp" in
-				''|*[!0-9]*) ;;
-				*) if [ $((hdmi21_nd_mp & 1024)) -ne 0 ]; then hdmi21_nd_d=on; else hdmi21_nd_d=off; fi ;;
-			esac ;;
+			if hdmi21_patched_loaded; then :; else
+				hdmi21_nd_mp=$(cat "${HDMI_FRL_TEST_MODPARAM:-/sys/module/amdgpu/parameters}/dcfeaturemask" 2>/dev/null || true)
+				case "$hdmi21_nd_mp" in
+					''|*[!0-9]*) ;;
+					*) if [ $((hdmi21_nd_mp & 1024)) -ne 0 ]; then hdmi21_nd_d=on; else hdmi21_nd_d=off; fi ;;
+				esac
+			fi ;;
 	esac
 
 	case "$hdmi21_nd_p" in

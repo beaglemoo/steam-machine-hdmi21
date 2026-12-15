@@ -211,6 +211,22 @@ expect "patched_loaded: out-of-tree taint" yes "$(loaded "$T/modsys-patched")"
 expect "patched_loaded: untainted stock module" no "$(loaded "$T/modsys-stock")"
 expect "patched_loaded: amdgpu not loaded" no "$(loaded "$T/modsys-missing")"
 
+# A patched override that is still loaded was built from a nofrl source, so its
+# dcfeaturemask default (2) says nothing about the stock module on disk: the
+# default mask is not consulted then, and the markers decide.
+rmmods; mkmod "$N73" .zst 4
+r=$(detect "$N73" full HDMI_FRL_TEST_MODSYS="$T/modsys-patched" HDMI_FRL_TEST_MODPARAM="$T/mp-off")
+expect "patched loaded, native markers, loaded mask 2: native" 0 "$(rc_of "$r")"
+expect "patched loaded, native markers, loaded mask 2: source module" module "$(src_of "$r")"
+expect "stock loaded, native markers, mask 2: still unknown" 2 \
+	"$(rc_of "$(detect "$N73" full HDMI_FRL_TEST_MODSYS="$T/modsys-stock" HDMI_FRL_TEST_MODPARAM="$T/mp-off")")"
+rmmods; mkmod "$OLD" .zst 0
+expect "patched loaded, no markers, loaded mask has the FRL bit: not native" 1 \
+	"$(rc_of "$(detect "$OLD" full HDMI_FRL_TEST_MODSYS="$T/modsys-patched" HDMI_FRL_TEST_MODPARAM="$T/mp-on")")"
+rmmods
+expect "patched loaded, no stock module: the loaded mask is not used" 2 \
+	"$(rc_of "$(detect "$N73" full HDMI_FRL_TEST_MODSYS="$T/modsys-patched" HDMI_FRL_TEST_MODPARAM="$T/mp-on")")"
+
 # --- set -eu safety ------------------------------------------------------
 rmmods
 r=$(env STUB_UNAME="$N73" PATH="$T/bin:$PATH" HDMI21_TEST_MODROOT="$T/modroot" \

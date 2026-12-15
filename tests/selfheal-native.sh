@@ -194,6 +194,18 @@ heal "$N73"
 expect "TMDS mode, native, next boot: resumes without the file" 1 "$(called 'uninstall.sh --resume')"
 expect "TMDS mode, native, next boot: exits 0" 0 "$RC"
 expect "TMDS mode, native, next boot: the marker is removed" no "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
+# TMDS boot, patched override still loaded (taint O, loaded dcfeaturemask 2 from
+# its nofrl source), no stamp, no mask on the cmdline: the stock module on disk
+# is native, so the override still goes
+mkdir -p "$T/modsys-patched" "$T/mp-off"
+printf 'O\n' > "$T/modsys-patched/taint"
+echo 2 > "$T/mp-off/dcfeaturemask"
+reset; mkmod "$N73" 4; rm -f "$S/.hdmi-frl-enabled"
+mkdir -p "$M/$N73/updates"; : > "$M/$N73/updates/amdgpu.ko.zst"
+STUB_ENV="HDMI_FRL_TEST_MODSYS=$T/modsys-patched HDMI_FRL_TEST_MODPARAM=$T/mp-off" heal "$N73"
+expect "TMDS mode, patched loaded, mask 2, no stamp: exits 0" 0 "$RC"
+expect "TMDS mode, patched loaded, mask 2, no stamp: the override is removed" 1 "$(called uninstall.sh)"
+expect_in "TMDS mode, patched loaded, mask 2, no stamp: logs the stand-down" "native HDMI 2.1 in $N73" "$OUT"
 # not native: the TMDS path is unchanged, a patched override is not ours to touch
 reset; mkmod "$NOFRL" 0; rm -f "$S/.hdmi-frl-enabled"
 mkdir -p "$M/$NOFRL/updates"; : > "$M/$NOFRL/updates/amdgpu.ko.zst"
