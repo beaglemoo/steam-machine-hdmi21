@@ -468,9 +468,15 @@ offer_reboot() { # what the reboot is for
 }
 
 # A dry run shows the script's own --dry-run output instead of running sudo.
-dry_forward() { # script
-	log "would run: sudo bash $SELF_DIR/$1 --dry-run"
-	bash "$SELF_DIR/$1" --dry-run || log "(dry run of $1 is not possible yet, rc=$?)"
+# $2, when given, is the install dir passed on as HDMI_FRL_REPO like the real run does.
+dry_forward() { # script [repo]
+	if [ -n "${2:-}" ]; then
+		log "would run: sudo env HDMI_FRL_REPO=$2 bash $SELF_DIR/$1 --dry-run"
+		env HDMI_FRL_REPO="$2" bash "$SELF_DIR/$1" --dry-run || log "(dry run of $1 is not possible yet, rc=$?)"
+	else
+		log "would run: sudo bash $SELF_DIR/$1 --dry-run"
+		bash "$SELF_DIR/$1" --dry-run || log "(dry run of $1 is not possible yet, rc=$?)"
+	fi
 }
 
 # --- native stand-down ----------------------------------------------------
@@ -640,7 +646,7 @@ do_uninstall() {
 	# uninstall.sh also finishes a removal the native stand-down left half done
 	# (its marker is in the install the unit points at). If it fails the script
 	# stops here: the units and the install stay so the retry still works.
-	if [ "$DRY" = 1 ]; then dry_forward uninstall.sh; else sudo env HDMI_FRL_REPO="$INSTALL_DIR" bash "$SELF_DIR/uninstall.sh"; fi
+	if [ "$DRY" = 1 ]; then dry_forward uninstall.sh "$INSTALL_DIR"; else sudo env HDMI_FRL_REPO="$INSTALL_DIR" bash "$SELF_DIR/uninstall.sh"; fi
 
 	STEP=4; log "step 4/4: remove the self-heal units"
 	if [ "$DRY" = 1 ]; then dry_forward setup-selfheal.sh; else sudo bash "$SELF_DIR/setup-selfheal.sh" --remove; fi

@@ -39,6 +39,14 @@ for s in build install uninstall; do
 	# shellcheck disable=SC2016 # the stub expands $* and the rc file itself
 	printf '#!/bin/sh\necho "%s.sh $*" >> "%s/calls"\nexit $(cat "%s/%s.rc" 2>/dev/null || echo 0)\n' "$s" "$T" "$T" "$s" > "$SRC/$s.sh"
 done
+# uninstall.sh also records the install dir it was handed, to tell a dry run that
+# forgot HDMI_FRL_REPO from the real one
+cat > "$SRC/uninstall.sh" <<STUB
+#!/bin/sh
+echo "uninstall.sh \$*" >> "$T/calls"
+echo "uninstall-repo \${HDMI_FRL_REPO:-unset}" >> "$T/calls"
+exit \$(cat "$T/uninstall.rc" 2>/dev/null || echo 0)
+STUB
 # the unit installer: record which checkout it ran from, so a stand-down that
 # went to the wrong directory shows
 cat > "$SRC/setup-selfheal.sh" <<STUB
@@ -220,6 +228,14 @@ expect "uninstall, uninstall.sh fails: exits non-zero" 1 "$([ "$RC" != 0 ] && ec
 expect "uninstall, uninstall.sh fails: the units are not removed" 0 "$(called "sudo bash $SRC/setup-selfheal.sh --remove")"
 expect "uninstall, uninstall.sh fails: the install stays" yes "$(exists "$H/steam-machine-hdmi21/out")"
 rm -f "$T/uninstall.rc"
+# the dry run hands uninstall.sh the same install dir, or it misses a pending
+# cleanup marker there and previews something else than the real run does
+reset "$N73"
+mkinstall "$H/steam-machine-hdmi21"
+SETUP_ENV='' run_setup uninstall --dry-run --yes --no-reboot
+expect "uninstall --dry-run: uninstall.sh ran with --dry-run" 1 "$(called 'uninstall.sh --dry-run')"
+expect "uninstall --dry-run: uninstall.sh is told where the install is" 1 \
+	"$(called "uninstall-repo $H/steam-machine-hdmi21")"
 cp "$T/real/hdmi-mode.sh" "$T/real/hdmi-allm.sh" "$SRC/"
 
 # --- an install made with --dir is found again without --dir -----------------
