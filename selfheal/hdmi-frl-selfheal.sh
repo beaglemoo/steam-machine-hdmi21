@@ -19,6 +19,7 @@
 # is built or kept: a leftover override is removed and the script stops before
 # the module section. The drop-ins and markers stay, so a later SteamOS image
 # that reverts native support (the nofrl builds) picks the setup straight up.
+# The override is removed in TMDS mode too (hdmi-mode.sh tmds leaves it in place).
 # The file $STATE_DIR/.hdmi21-force-build turns the native check off.
 #
 # Removing a leftover override is retried until it works:
@@ -72,6 +73,43 @@ record_native() {
 	fi
 }
 
+# Sets NATIVE_RC: 0 when the running kernel is native, anything else when it is
+# not or cannot be told (callers carry on as before). Quiet when the lib is gone.
+native_check() {
+	NATIVE_RC=2
+	[ -r "$NATIVE_LIB" ] || return 0
+	# shellcheck disable=SC1090
+	. "$NATIVE_LIB"
+	NATIVE_RC=0
+	hdmi21_native_detect full "$OUT_DIR" || NATIVE_RC=$?
+}
+
+# The running kernel is native: nothing is built and a leftover override of ours
+# goes. Used in both modes, since hdmi-mode.sh tmds removes only the drop-in and
+# the marker and leaves the override in place. Exits 6 when the removal fails.
+native_standdown() {
+	log "native HDMI 2.1 in $K ($HDMI21_NATIVE_REASON), not rebuilding"
+	record_native
+	if [ -f "$TARGET" ] || [ -f "$PENDING" ]; then
+		if [ -f "$PENDING" ]; then
+			log "finishing the earlier removal of the patched amdgpu override"
+		else
+			log "removing the patched amdgpu override $TARGET"
+		fi
+		# written first and kept until uninstall.sh has succeeded: it deletes
+		# the module before it rebuilds the initramfs, so a failure in between
+		# leaves no $TARGET behind to tell the next boot about it
+		mkdir -p "$OUT_DIR" 2>/dev/null || true
+		: > "$PENDING" 2>/dev/null || log "could not write $PENDING, a failed removal will not be retried"
+		if "$REPO_DIR/uninstall.sh" --resume; then
+			rm -f "$PENDING"
+		else
+			log "ERROR uninstall.sh failed, the override is not fully removed; retrying at the next boot"
+			exit 6
+		fi
+	fi
+}
+
 do_rebuild() {
 	log "rebuilding the patched amdgpu module for $K"
 	rc=0
@@ -119,6 +157,12 @@ if [ ! -f "$MARKER" ]; then
 		update-grub
 		log "marker absent, removed stale grub drop-in"
 	fi
+	# a native kernel does not need the override in either mode; only look when
+	# there is one to remove (the module is not unpacked on every TMDS boot)
+	if [ -f "$TARGET" ] || [ -f "$PENDING" ]; then
+		native_check
+		if [ "$NATIVE_RC" = 0 ]; then native_standdown; fi
+	fi
 	log "TMDS mode configured, nothing to do"
 	exit 0
 fi
@@ -135,35 +179,12 @@ else
 fi
 
 # --- native HDMI 2.1 ------------------------------------------------------
-if [ -r "$NATIVE_LIB" ]; then
-	# shellcheck disable=SC1090
-	. "$NATIVE_LIB"
-	nrc=0
-	hdmi21_native_detect full "$OUT_DIR" || nrc=$?
-	if [ "$nrc" = 0 ]; then
-		log "native HDMI 2.1 in $K ($HDMI21_NATIVE_REASON), not rebuilding"
-		record_native
-		if [ -f "$TARGET" ] || [ -f "$PENDING" ]; then
-			if [ -f "$PENDING" ]; then
-				log "finishing the earlier removal of the patched amdgpu override"
-			else
-				log "removing the patched amdgpu override $TARGET"
-			fi
-			# written first and kept until uninstall.sh has succeeded: it deletes
-			# the module before it rebuilds the initramfs, so a failure in between
-			# leaves no $TARGET behind to tell the next boot about it
-			mkdir -p "$OUT_DIR" 2>/dev/null || true
-			: > "$PENDING" 2>/dev/null || log "could not write $PENDING, a failed removal will not be retried"
-			if "$REPO_DIR/uninstall.sh" --resume; then
-				rm -f "$PENDING"
-			else
-				log "ERROR uninstall.sh failed, the override is not fully removed; retrying at the next boot"
-				exit 6
-			fi
-		fi
-		exit 0
-	fi
-else
+native_check
+if [ "$NATIVE_RC" = 0 ]; then
+	native_standdown
+	exit 0
+fi
+if [ ! -r "$NATIVE_LIB" ]; then
 	log "$NATIVE_LIB is missing, cannot tell whether $K is native; carrying on as before"
 fi
 

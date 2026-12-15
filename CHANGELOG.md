@@ -57,7 +57,10 @@ All notable changes to this project are documented here. The format follows
 - A failed removal of the patched module during the stand-down exits 6 from the
   self-heal and is reported by `setup.sh` as an error (exit 1, not 5). The
   self-heal keeps `out/amdgpu-<kernel>.native-cleanup-pending` and reruns `uninstall.sh --resume`
-  at every native boot until it works, also when the module file is already gone.
+  at every boot of that kernel until it works, also when the module file is already gone.
+- The native stand-down also runs in TMDS mode: `hdmi-mode.sh tmds` only removes the
+  grub drop-in and the marker, and the self-heal used to stop there without
+  removing a leftover override or finishing a pending cleanup.
 - `status --json` no longer reports `module.state` `native` while the patched
   module is still loaded after the stand-down: it reads `patched-loaded` with the
   new reboot reason `module_removed_still_loaded`.

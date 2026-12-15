@@ -175,6 +175,32 @@ expect "TMDS mode: exits 0" 0 "$RC"
 expect_in "TMDS mode: nothing to do" "TMDS mode configured" "$OUT"
 expect "TMDS mode: no stamp" no "$([ -e "$R/out" ] && echo yes || echo no)"
 
+# hdmi-mode.sh tmds only removes the drop-in and the marker: an override left
+# from before (or a pending cleanup) on a native kernel is still removed
+reset; mkmod "$N73" 4; rm -f "$S/.hdmi-frl-enabled"
+mkdir -p "$M/$N73/updates"; : > "$M/$N73/updates/amdgpu.ko.zst"
+heal "$N73"
+expect "TMDS mode, native, override left: exits 0" 0 "$RC"
+expect "TMDS mode, native, override left: uninstall.sh ran" 1 "$(called uninstall.sh)"
+expect "TMDS mode, native, override left: no marker left behind" no "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
+expect "TMDS mode, native, override left: no rebuild" 0 "$(called systemd-run)"
+reset; mkmod "$N73" 4; rm -f "$S/.hdmi-frl-enabled"
+mkdir -p "$M/$N73/updates"; : > "$M/$N73/updates/amdgpu.ko.zst"
+STUB_ENV="STUB_RC_uninstall=1 STUB_RM_TARGET=$M/$N73/updates/amdgpu.ko.zst" heal "$N73"
+expect "TMDS mode, native, removal fails: exits 6" 6 "$RC"
+expect "TMDS mode, native, removal fails: the marker is kept" yes "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
+: > "$T/calls"
+heal "$N73"
+expect "TMDS mode, native, next boot: resumes without the file" 1 "$(called 'uninstall.sh --resume')"
+expect "TMDS mode, native, next boot: exits 0" 0 "$RC"
+expect "TMDS mode, native, next boot: the marker is removed" no "$([ -f "$R/out/amdgpu-$N73.native-cleanup-pending" ] && echo yes || echo no)"
+# not native: the TMDS path is unchanged, a patched override is not ours to touch
+reset; mkmod "$NOFRL" 0; rm -f "$S/.hdmi-frl-enabled"
+mkdir -p "$M/$NOFRL/updates"; : > "$M/$NOFRL/updates/amdgpu.ko.zst"
+heal "$NOFRL"
+expect "TMDS mode, not native, override present: exits 0" 0 "$RC"
+expect "TMDS mode, not native, override present: uninstall.sh not run" 0 "$(called uninstall.sh)"
+
 # --- a kernel that is not native ------------------------------------------
 reset; mkmod "$NOFRL" 0
 heal "$NOFRL"
