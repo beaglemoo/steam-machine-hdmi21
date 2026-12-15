@@ -318,7 +318,11 @@ On a native kernel:
 - The self-heal logs `hdmi-frl: native HDMI 2.1 in <kernel> (<reason>), not
   rebuilding`, removes a leftover `updates/amdgpu.ko.zst` and stops before the
   module step. A later SteamOS image without native support (a `nofrl` build) is
-  picked up again on the next boot with no action from you.
+  picked up again on the next boot with no action from you. If the removal fails
+  the self-heal exits 6 (`setup.sh` reports an error and exits 1, not 5) and keeps
+  `out/.native-cleanup-pending`; every native boot then runs
+  `uninstall.sh --resume`, which finishes `depmod` and the initramfs rebuild even
+  when the module file is already gone, until it succeeds.
 - `build.sh` exits **10** without downloading anything; `--check-kernel` prints
   `kernel native: ...` and exits 10. `setup.sh allm` exits 5: the native kernel
   ignores `amdgpu.hdmi_allm_default` and sends ALLM itself while VRR is active.
@@ -330,7 +334,9 @@ On a native kernel:
 To override the detection, set `HDMI21_NATIVE=1` (treat the kernel as native) or
 `HDMI21_NATIVE=0` (build anyway) in the environment, or create the file
 `~/.hdmi21-force-build` to make the installer, `build.sh` through it, the
-self-heal and the status JSON all behave as if the kernel were not native. Exit
+self-heal, the resume unit and the status JSON all behave as if the kernel were
+not native (with the override on, a patch that does not apply is a plain build
+failure, never a reason to stand down). Exit
 codes: `build.sh` 0 built, 1 failed, 10 native; `setup.sh` 0 ok, 1 a step failed,
 2 usage, 3 refused, 4 declined, 5 not needed (native).
 

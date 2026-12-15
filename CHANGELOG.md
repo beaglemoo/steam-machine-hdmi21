@@ -51,9 +51,18 @@ All notable changes to this project are documented here. The format follows
 - On a native kernel `build.sh` died at `git am 0001`, the self-heal downloaded
   the source and failed again on every boot, and `setup.sh install` stopped at
   step 1 of 5. All three now recognise the kernel and stop quietly.
+- With native detection forced off (`HDMI21_NATIVE=0` or `~/.hdmi21-force-build`)
+  a patch 0001 failure is a plain build failure; it no longer stamps the kernel
+  native and stands down.
+- A failed removal of the patched module during the stand-down exits 6 from the
+  self-heal and is reported by `setup.sh` as an error (exit 1, not 5). The
+  self-heal keeps `out/.native-cleanup-pending` and reruns `uninstall.sh --resume`
+  at every native boot until it works, also when the module file is already gone.
 - `status --json` no longer reports `module.state` `native` while the patched
   module is still loaded after the stand-down: it reads `patched-loaded` with the
   new reboot reason `module_removed_still_loaded`.
+- The resume unit now gets `STATE_DIR` and honours `~/.hdmi21-force-build`
+  instead of trusting a cached native stamp.
 
 ## [1.1.1] - 2026-12-10
 
