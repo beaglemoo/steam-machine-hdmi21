@@ -17,6 +17,7 @@ T=$(cd -- "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 
 N73=7.3.5-valve1-1-neptune-73-gb34e3e1d99a9
+NOFRL=7.2.15-valve1-nofrl2-1-neptune-72-g6733856ed39d
 
 SRC=$T/src
 HOMES=$T/home
@@ -152,6 +153,50 @@ expect "module, existing install: exits 5" 5 "$RC"
 expect_in "module: the self-heal agrees it is native" "hdmi-frl: native HDMI 2.1 in $N73" "$OUT"
 expect "module: no systemd-run" 0 "$(called systemd-run)"
 expect "module: the self-heal stamped the kernel" module "$(sed -n 1p "$H/steam-machine-hdmi21/out/amdgpu-$N73.native" 2>/dev/null || true)"
+
+# --- an install made with --dir is found again without --dir -----------------
+# The unit's HDMI_FRL_REPO says where the install is; running the one-liner again
+# without --dir must upgrade (or stand down) that copy, not make a second one in
+# the default location and repoint the unit at it.
+reset "$N73"; mkmod "$N73" 4
+mkinstall "$H/mydir"
+SETUP_ENV='' run_setup install --yes
+expect "custom dir, native: exits 5" 5 "$RC"
+expect_in "custom dir, native: says where it upgrades" "existing install in $H/mydir" "$OUT"
+expect "custom dir, native: no copy in the default location" no "$(exists "$H/steam-machine-hdmi21")"
+expect "custom dir, native: the units are refreshed from the custom dir" 1 \
+	"$(grep -c "^setup-selfheal.sh from $H/mydir\$" "$T/calls" || true)"
+expect "custom dir, native: the upgrade reached the custom dir" yes "$(exists "$H/mydir/lib/native.sh")"
+
+# an explicit --dir still wins
+reset "$N73"; mkmod "$N73" 4
+mkinstall "$H/mydir"
+SETUP_ENV='' run_setup install --yes --dir "$H/elsewhere"
+expect "--dir given: exits 5" 5 "$RC"
+expect "--dir given: goes where it was told" yes "$(exists "$H/elsewhere/lib/native.sh")"
+expect_not_in "--dir given: no upgrade of the other install" "existing install in" "$OUT"
+
+# the unit in the default location is just the default
+reset "$N73"; mkmod "$N73" 4
+mkinstall "$H/steam-machine-hdmi21"
+SETUP_ENV='' run_setup install --yes
+expect "default dir: exits 5" 5 "$RC"
+expect_not_in "default dir: no relocation message" "existing install in" "$OUT"
+
+# a unit that points outside the allowed root is ignored, not trusted
+reset "$N73"; mkmod "$N73" 4
+mkinstall "$H/mydir"
+sed -i.bak "s|=$H/mydir|=/opt/x|" "$UNIT"
+SETUP_ENV='' run_setup install --yes
+expect_not_in "unit outside the home root: not used" "existing install in" "$OUT"
+
+# the same code path decides for a kernel that is not native (dry run: nothing
+# is copied, the log says where it would go)
+reset "$NOFRL"; mkmod "$NOFRL" 0
+mkinstall "$H/mydir"
+SETUP_ENV='' run_setup install --dry-run --yes
+expect_in "custom dir, build kernel: upgrades the existing install" "would upgrade $H/mydir from" "$OUT"
+expect "custom dir, build kernel: no copy in the default location" no "$(exists "$H/steam-machine-hdmi21")"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

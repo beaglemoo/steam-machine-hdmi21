@@ -362,7 +362,22 @@ swap_in() { # staged-dir
 }
 
 relocate() {
-	TARGET=${DIR_ARG:-$HOME/steam-machine-hdmi21}
+	local unit_dir=""
+	TARGET=$DIR_ARG
+	if [ -z "$TARGET" ]; then
+		# No --dir: an install that already exists is upgraded where it is,
+		# not copied into the default location next to it.
+		unit_dir=$(unit_install_dir)
+		case "$unit_dir" in
+			''|*[!A-Za-z0-9._/-]*|*/../*|*/..) ;;
+			"$HOME_ROOT"/?*)
+				if [ "$unit_dir" != "$HOME/steam-machine-hdmi21" ]; then
+					TARGET=$unit_dir
+					log "existing install in $TARGET, upgrading it there (pass --dir to move it)"
+				fi ;;
+		esac
+	fi
+	[ -n "$TARGET" ] || TARGET=$HOME/steam-machine-hdmi21
 	TARGET=${TARGET%/}
 	if ! printf '%s\n' "$TARGET" | grep -qE "^$HOME_ROOT/[A-Za-z0-9._/-]+\$"; then
 		refuse "install location '$TARGET' must be a path under /home using only letters, digits, . _ - and /"
@@ -420,8 +435,15 @@ relocate() {
 }
 
 # --- shared ---------------------------------------------------------------
+# The directory the installed unit runs, empty when there is no unit.
+unit_install_dir() {
+	local d
+	d=$(sed -n 's/^Environment=HDMI_FRL_REPO=//p' "$UNIT_PATH" 2>/dev/null | head -1 || true)
+	printf '%s\n' "${d%/}"
+}
+
 resolve_install_dir() {
-	INSTALL_DIR=$(sed -n 's/^Environment=HDMI_FRL_REPO=//p' "$UNIT_PATH" 2>/dev/null | head -1 || true)
+	INSTALL_DIR=$(unit_install_dir)
 	[ -n "$INSTALL_DIR" ] || INSTALL_DIR=${DIR_ARG:-$HOME/steam-machine-hdmi21}
 	INSTALL_DIR=${INSTALL_DIR%/}
 }
