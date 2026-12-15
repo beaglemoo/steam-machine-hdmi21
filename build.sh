@@ -10,6 +10,10 @@
 #
 #   --check-kernel  only check that the running kernel has the FRL code path
 #                   (7.2 or later), print the result and exit
+#
+# Exit codes: 0 built, 1 failed, 10 the stock amdgpu of this kernel already does
+# HDMI 2.1 natively, so nothing was downloaded or built (HDMI21_NATIVE=0 forces a
+# build anyway).
 set -euo pipefail
 
 # The cached bare repo is extracted by whoever ran an earlier build (root from
@@ -47,7 +51,7 @@ case "$MAX_DOWNLOADS" in
 	''|*[!0-9]*) die "HDMI21_MAX_DOWNLOADS must be a non-negative integer, got '$MAX_DOWNLOADS'" ;;
 esac
 
-usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -79,6 +83,24 @@ NEPTUNE=$(printf '%s\n' "$KREL" | grep -o 'neptune-[0-9]\+' | head -1 || true)
 [ -n "$NEPTUNE" ] || die "kernel release '$KREL' is not a linux-neptune kernel"
 KPKG="linux-$NEPTUNE"
 BUILD_TREE="/lib/modules/$KREL/build"
+
+# A native kernel needs none of this: the patches do not apply to it, so stop
+# before anything is downloaded, installed or created. The decision comes from
+# the stock module (lib/native.sh), not from the kernel version.
+if [ -r "$REPO_DIR/lib/native.sh" ]; then
+	# shellcheck disable=SC1091
+	. "$REPO_DIR/lib/native.sh"
+	native_rc=0
+	hdmi21_native_detect full "$OUT_DIR" || native_rc=$?
+	if [ "$native_rc" = 0 ]; then
+		if [ "$CHECK_KERNEL" = 1 ]; then
+			printf 'kernel native: %s (%s)\n' "$KREL" "$HDMI21_NATIVE_REASON"
+		else
+			log "native HDMI 2.1: kernel $KREL $HDMI21_NATIVE_REASON; this package is not needed, nothing to build"
+		fi
+		exit 10
+	fi
+fi
 
 # The patches target the amdgpu DC FRL code path, which first appeared in 7.2.
 # An older kernel has nothing to patch and a newer one may already carry the
@@ -507,6 +529,25 @@ is_optional_patch() {
 		*) return 1 ;;
 	esac
 }
+
+# BEGIN native-source (tests/build-native.sh extracts this block)
+# Does the kernel source at $1 already carry the FRL feature mask default and the
+# FRL VRR path, the two things patch 0001 adds? Used only when 0001 fails to
+# apply, as a last check that the kernel is native after all.
+source_is_native() {
+	local src=$1 f
+	grep -E -q '^[[:space:]]*uint[[:space:]]+amdgpu_dc_feature_mask[[:space:]]*=[^;]*DC_FRL_MASK' \
+		"$src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c" 2>/dev/null || return 1
+	for f in "$src/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c" \
+		"$src/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c"; do
+		[ -f "$f" ] || continue
+		if grep -E -q 'sink_signal[[:space:]]*==[[:space:]]*SIGNAL_TYPE_HDMI_FRL[[:space:]]*\)\)' "$f" 2>/dev/null; then
+			return 0
+		fi
+	done
+	return 1
+}
+# END native-source
 
 skipped_patch() {
 	[ -f "$SRC/.hdmi21-skipped" ] && grep -qxF "$(basename "$1")" "$SRC/.hdmi21-skipped"
