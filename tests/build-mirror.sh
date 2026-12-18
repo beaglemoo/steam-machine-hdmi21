@@ -87,18 +87,32 @@ pacman() { [ -n "$PACMAN_OUT" ] || return 1; printf '%s %s\n' "$2" "$PACMAN_OUT"
 names() { sed 's|.*/jupiter-\([^/]*\)/linux-neptune-72-|\1 |; s|\.src\.tar\.gz||'; }
 
 # --- kernel and package versions ---------------------------------------------
-expect "version from nofrl kernel release" 7.2.15.valve1nofrl-1 "$(kernel_pkgver)"
+lines() { tr '\n' ' ' | sed 's/ $//'; }
+expect "version from nofrl kernel release" "7.2.15.valve1nofrl-1 7.2.15.valve1.nofrl-1" "$(kernel_pkgver | lines)"
 KREL=7.2.7-valve2-2-neptune-72-gabcdef012345
 expect "version from plain kernel release" 7.2.7.valve2-2 "$(kernel_pkgver)"
+KREL=7.3.9-valve1-1-neptune-73-gfffd8382c37b
+expect "single middle field gives exactly one version" 7.3.9.valve1-1 "$(kernel_pkgver)"
+KREL=7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2
+expect "dot-joined stable naming gives both forms" "7.2.15.valvestable3.93-1 7.2.15.valve.stable3.9.3-1" "$(kernel_pkgver | lines)"
 KREL=weird
 expect "unparsable release gives no version" "" "$(kernel_pkgver)"
 KREL=7.2.15-valve1-nofrl-1-neptune-72-g904927b2f2ed
 PACMAN_OUT=7.2.15.valve1nofrl-1
-expect "pacman agreeing with the kernel adds nothing" 1 "$(wanted_pkgvers | wc -l | tr -d ' ')"
+expect "pacman agreeing with the kernel adds nothing" 2 "$(wanted_pkgvers | wc -l | tr -d ' ')"
 PACMAN_OUT=7.2.15.valve1-2
-expect "differing pacman version comes second" "7.2.15.valve1nofrl-1 7.2.15.valve1-2" "$(wanted_pkgvers | tr '\n' ' ' | sed 's/ $//')"
+expect "differing pacman version comes last" "7.2.15.valve1nofrl-1 7.2.15.valve1.nofrl-1 7.2.15.valve1-2" "$(wanted_pkgvers | lines)"
 PACMAN_OUT=""
-expect "no pacman: only the kernel version" 7.2.15.valve1nofrl-1 "$(wanted_pkgvers)"
+expect "no pacman: only the kernel versions" "7.2.15.valve1nofrl-1 7.2.15.valve1.nofrl-1" "$(wanted_pkgvers | lines)"
+KREL=weird
+PACMAN_OUT=7.2.15.valve1-2
+expect "unparsable release: the pacman version alone" 7.2.15.valve1-2 "$(wanted_pkgvers)"
+PACMAN_OUT=""
+expect "unparsable release and no pacman: nothing" "" "$(wanted_pkgvers)"
+KREL=7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2
+PACMAN_OUT=7.2.15.valve.stable3.9.3-1
+expect "pacman equal to the second derived form is not repeated" "7.2.15.valvestable3.93-1 7.2.15.valve.stable3.9.3-1" "$(wanted_pkgvers | lines)"
+KREL=7.2.15-valve1-nofrl-1-neptune-72-g904927b2f2ed
 
 # --- candidate order ---------------------------------------------------------
 PACMAN_OUT=7.2.15.valve1nofrl-1
@@ -116,6 +130,22 @@ got=$(mirror_candidates)
 expect "kernel-derived exact name first, pacman second" \
 	"3.9 7.2.15.valve1nofrl-1,3.10 7.2.15.valve1-2" \
 	"$(printf '%s\n' "$got" | names | head -2 | paste -sd, -)"
+
+# dot-joined stable naming: the stable3.9.3 tarball leads without pacman
+KREL=7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2
+PACMAN_OUT=""
+# shellcheck disable=SC2329
+curl() { case "${*: -1}" in
+	*/jupiter-3.9/) listing "$P-7.2.15.valve1nofrl2-1.src.tar.gz" "$P-7.2.15.valve1-1.src.tar.gz" \
+		"$P-7.2.15.valve.stable3.9.3-1.src.tar.gz" "$P-7.2.15.valve.stable3.9.3-1.src.tar.gz.sig" \
+		"$P-devel-7.2.15.valve.stable3.9.3-1.src.tar.gz" ;;
+	*) return 22 ;; esac; }
+got=$(mirror_candidates)
+expect "stable3.9.3 tarball is first without pacman" "$B/jupiter-3.9/$P-7.2.15.valve.stable3.9.3-1.src.tar.gz" "$(printf '%s\n' "$got" | head -1)"
+expect "stable3.9.3 listing keeps the other names, no .sig or devel" 3 "$(printf '%s\n' "$got" | wc -l | tr -d ' ')"
+# shellcheck disable=SC2329
+curl() { mirror_curl "$@"; }
+KREL=7.2.15-valve1-nofrl-1-neptune-72-g904927b2f2ed
 
 # the exact package living only in a later repo still wins
 KREL=7.2.9-valve1-1-neptune-72-gdead

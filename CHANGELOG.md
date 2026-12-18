@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.1] - 2026-12-18
+
+### Fixed
+
+- `build.sh` derives the package version for Valve's dot-joined kernel naming,
+  introduced with SteamOS 3.9.10 Beta (`7.2.15-valve-stable3.9-3`, package
+  `7.2.15.valve.stable3.9.3-1`). It now tries both the joined and the dot-joined
+  form; previously only the `pacman -Q` fallback found the source.
+
 ## [1.2.0] - 2026-12-15
 
 ### Added
