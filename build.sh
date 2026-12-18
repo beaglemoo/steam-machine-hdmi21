@@ -246,32 +246,45 @@ fi
 list_head() { ( set +o pipefail; tar -tzf "$1" | sed -n '1,400p;400q' ); }
 
 # BEGIN mirror-select (tests/build-mirror.sh extracts this block)
-# Package version implied by the running kernel release
-# (7.2.15-valve1-nofrl-1-neptune-72-g... is 7.2.15.valve1nofrl-1): <base>.<middle
-# fields joined>-<pkgrel>. Prints nothing when the release does not fit.
+# Package versions implied by the running kernel release, best first. Valve
+# builds pkgver from the tag with every - turned into a ., but the middle fields
+# of uname -r do not follow one rule, so both joins are printed (the second only
+# when it differs; a name that is not on the mirror is harmless):
+#   7.2.15-valve1-nofrl-1-neptune-72-g...      is 7.2.15.valve1nofrl-1 (joined)
+#   7.2.15-valve-stable3.9-3-1-neptune-72-g... is 7.2.15.valve.stable3.9.3-1 (dotted)
+# Prints nothing when the release does not fit.
 kernel_pkgver() {
-	local rel f n i mid=""
+	local rel f n i joined="" dot=""
 	rel=${KREL%%-neptune-*}
 	IFS=- read -ra f <<< "$rel"
 	n=${#f[@]}
 	if [ "$n" -ge 3 ] && [ -z "${f[n-1]//[0-9]/}" ]; then
-		for ((i = 1; i < n - 1; i++)); do mid+=${f[i]}; done
-		printf '%s\n' "${f[0]}.$mid-${f[n-1]}"
+		for ((i = 1; i < n - 1; i++)); do joined+=${f[i]}; dot+=".${f[i]}"; done
+		printf '%s\n' "${f[0]}.$joined-${f[n-1]}"
+		[ "$dot" = ".$joined" ] || printf '%s\n' "${f[0]}$dot-${f[n-1]}"
 	fi
 }
 
-# Package versions that could match the running kernel, best first: the one
-# derived from the kernel release, then the installed package when it differs
-# (pacman -Q names the installed package, which is not necessarily the booted
-# kernel, for instance before the first reboot after an update).
+# Package versions that could match the running kernel, best first: the ones
+# derived from the kernel release, then the installed package when it is not
+# among them (pacman -Q names the installed package, which is not necessarily
+# the booted kernel, for instance before the first reboot after an update).
 wanted_pkgvers() {
-	local k p=""
-	k=$(kernel_pkgver)
+	local k p="" v
+	local -a derived=()
+	mapfile -t derived < <(kernel_pkgver)
 	if command -v pacman >/dev/null 2>&1; then
 		p=$(pacman -Q "$KPKG" 2>/dev/null | awk '{print $2}') || true
 	fi
-	[ -n "$k" ] && printf '%s\n' "$k"
-	if [ -n "$p" ] && [ "$p" != "$k" ]; then printf '%s\n' "$p"; fi
+	for v in ${derived[@]+"${derived[@]}"}; do
+		[ -n "$v" ] && printf '%s\n' "$v"
+	done
+	if [ -n "$p" ]; then
+		for k in ${derived[@]+"${derived[@]}"}; do
+			[ "$p" != "$k" ] || return 0
+		done
+		printf '%s\n' "$p"
+	fi
 	return 0
 }
 
