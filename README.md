@@ -282,14 +282,12 @@ Which SteamOS kernels need this package. "Binary-verified" means the stock
 `amdgpu.ko` of that build was taken apart and checked for the native code; the
 kernel was not run on a device. "Device-tested" means the package was built and
 run on a Steam Machine.
-"Mirror-verified" means the kernel source from the Valve mirror was checked (patches
-apply, or the native code is present) without running the kernel.
 
 | SteamOS | `uname -r` | Package needed | Basis |
 | --- | --- | --- | --- |
 | 3.9.7 Stable | `7.2.15-valve1-nofrl-1-neptune-72-g904927b2f2ed` | yes | binary-verified |
 | 3.9.9 Beta | `7.2.15-valve1-nofrl2-1-neptune-72-g6733856ed39d` | yes | binary-verified |
-| 3.9.10 Beta | `7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2` | yes | mirror-verified: patches apply, not yet run on device |
+| 3.9.10 Beta | `7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2` | yes | binary-verified, patches apply to its source |
 | 3.9.5 and earlier | `7.2.7-valve2-2` (3.9.5), `7.2.7-valve1`, `7.2.4-valve1` | yes | device-tested |
 | earlier 7.2 builds | `7.2.0-valve1-1`, `7.2.7-valve2-3` | yes | binary-verified |
 | 3.10 Preview, first build | `7.3.1-valve1-1-neptune-73-g205189b410aa` | yes, not native | binary-verified |
@@ -298,7 +296,7 @@ apply, or the native code is present) without running the kernel.
 | 3.10 Preview | `7.3.1-valve2-1-neptune-73-g0ed55b10a784` | no, native | binary-verified |
 | 3.10 Preview | `7.3.1-valve3-1-neptune-73-g6fbfd992c8fe` | no, native | binary-verified |
 | 3.10.2 Preview | `7.3.5-valve1-1-neptune-73-gb34e3e1d99a9` | no, native | binary-verified |
-| 3.10.3 Preview | `7.3.9-valve1-1-neptune-73-gfffd8382c37b` | no, native (stand-down) | mirror-verified |
+| 3.10.3 Preview | `7.3.9-valve1-1-neptune-73-gfffd8382c37b` | no, native | binary-verified |
 
 The kernel version cannot tell the two apart (the `nofrl` builds revert what the
 `7.2.10` to `7.2.15` builds ship, and `7.3.1-valve1` predates it), so the package
