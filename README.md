@@ -3,11 +3,13 @@
 > **Does your kernel need this package?** Valve's HDMI 2.1 support is native in
 > some SteamOS kernels and reverted in others. Check `uname -r`:
 >
-> - **Needed**: SteamOS 3.9.7 Stable (`7.2.15-valve1-nofrl-1`) and 3.9.9 Beta
->   (`7.2.15-valve1-nofrl2-1`). Their stock `amdgpu` lacks the native code. As a
->   rule of thumb, `nofrl` in `uname -r` means this package is needed.
-> - **Not needed**: 3.10 Preview from `7.3.1-valve2` on, including 3.10.2
->   Preview (`7.3.5-valve1-1`), and the Preview kernel `7.2.10-valve1` and the
+> - **Needed**: SteamOS 3.9.10 Stable (`7.2.15-valve-stable3.9-3-1`), 3.9.9 Beta
+>   (`7.2.15-valve1-nofrl2-1`) and 3.9.7 Stable (`7.2.15-valve1-nofrl-1`). Their
+>   stock `amdgpu` lacks the native code. As a rule of thumb, `nofrl` or
+>   `stable3.9` in `uname -r` means this package is needed.
+> - **Not needed**: SteamOS 3.10 from `7.3.1-valve2` on, including 3.10.3 Beta
+>   (`7.3.9-valve1-1`) and 3.10.2 Preview (`7.3.5-valve1-1`), and the Preview
+>   kernel `7.2.10-valve1` and the
 >   Preview and Main kernels `7.2.15-valve1`. There FRL is on by default, VRR works
 >   over FRL, FRL comes back after a TV wake or input switch and ALLM is sent
 >   while VRR is active. The package notices this by itself and stands down:
@@ -287,7 +289,7 @@ run on a Steam Machine.
 | --- | --- | --- | --- |
 | 3.9.7 Stable | `7.2.15-valve1-nofrl-1-neptune-72-g904927b2f2ed` | yes | binary-verified |
 | 3.9.9 Beta | `7.2.15-valve1-nofrl2-1-neptune-72-g6733856ed39d` | yes | binary-verified |
-| 3.9.10 Beta | `7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2` | yes | binary-verified, patches apply to its source |
+| 3.9.10 Stable (was Beta) | `7.2.15-valve-stable3.9-3-1-neptune-72-g113d0e79f3b2` | yes | binary-verified, patches apply to its source |
 | 3.9.5 and earlier | `7.2.7-valve2-2` (3.9.5), `7.2.7-valve1`, `7.2.4-valve1` | yes | device-tested |
 | earlier 7.2 builds | `7.2.0-valve1-1`, `7.2.7-valve2-3` | yes | binary-verified |
 | 3.10 Preview, first build | `7.3.1-valve1-1-neptune-73-g205189b410aa` | yes, not native | binary-verified |
@@ -296,7 +298,7 @@ run on a Steam Machine.
 | 3.10 Preview | `7.3.1-valve2-1-neptune-73-g0ed55b10a784` | no, native | binary-verified |
 | 3.10 Preview | `7.3.1-valve3-1-neptune-73-g6fbfd992c8fe` | no, native | binary-verified |
 | 3.10.2 Preview | `7.3.5-valve1-1-neptune-73-gb34e3e1d99a9` | no, native | binary-verified |
-| 3.10.3 Preview | `7.3.9-valve1-1-neptune-73-gfffd8382c37b` | no, native | binary-verified |
+| 3.10.3 Beta and Preview | `7.3.9-valve1-1-neptune-73-gfffd8382c37b` | no, native | device-tested |
 
 The kernel version cannot tell the two apart (the `nofrl` builds revert what the
 `7.2.10` to `7.2.15` builds ship, and `7.3.1-valve1` predates it), so the package
@@ -350,6 +352,7 @@ codes: `build.sh` 0 built, 1 failed, 10 native; `setup.sh` 0 ok, 1 a step failed
 | Steam Machine "Fremont" | LG C4 83" | 7.2.7-valve1 |
 | Steam Machine "Fremont" | LG C4 83" | 7.2.7-valve2 |
 | Steam Machine "Fremont" | LG C4 83" | 7.2.7-valve2-2 (SteamOS 3.9.5) |
+| Steam Machine "Fremont" | LG C4 83" | 7.3.9-valve1-1 (SteamOS 3.10.3), stood down: stock driver, 4K144 FRL, 10-bit 4:4:4 HDR, VRR 40-144 |
 
 At 3840x2160 144 Hz, 10-bit 4:4:4, HDR, VRR 40-144 Hz. Reports for other TVs and
 monitors are welcome as GitHub issues.
